@@ -16,9 +16,18 @@ import { logger } from "../src/logging/logger.js";
 
 logger.configureOutput({ console: "none", file: false });
 async function credential(context: FileDeliveryContext) {
-  const path = /--context '([^']+)' --path/.exec(context.instruction)?.[1];
+  const path = /--context '([^']+)'/.exec(context.instruction)?.[1];
   assert.ok(path);
   return { path, ...JSON.parse(await readFile(path, "utf8")) as { url: string; token: string } };
+}
+
+function runFileCommand(args: string[], env: NodeJS.ProcessEnv): Promise<{ code: number | null; text: string; error: string }> {
+  return new Promise((done, reject) => {
+    const child = spawn(process.execPath, [resolve("scripts/send-file.mjs"), ...args], { env });
+    let text = "", error = "";
+    child.stdout.on("data", chunk => { text += chunk; }); child.stderr.on("data", chunk => { error += chunk; });
+    child.on("error", reject); child.on("close", code => done({ code, text, error }));
+  });
 }
 
 async function fixture(t: TestContext, source = "telegram:-100001:42") {
@@ -139,6 +148,31 @@ test("only readable bounded regular files are uploaded", async t => {
   assert.equal(f.sent.length, 0);
 });
 
+test("on-demand instructions are read-only and require the same current caller and turn", async t => {
+  const f = await fixture(t);
+  const server = new AgentFileServer(f.service);
+  const url = await server.start(); t.after(() => server.stop());
+  f.service.close(); f.service.configure(url, fileDeliveryCommand(resolve("scripts/send-file.mjs")));
+  const context = f.service.prepare(f.session, f.source, "turn-a")!;
+  const auth = await credential(context);
+  const headers = { authorization: `Bearer ${auth.token}`, "x-bridge-codex-thread-id": f.session.codexThreadId };
+  const response = await fetch(`${url}/instructions`, { headers });
+  assert.equal(response.status, 200); assert.equal(response.headers.get("cache-control"), "no-store");
+  const details = await response.json() as { instructions: string };
+  assert.equal(typeof details.instructions, "string");
+  assert.ok(details.instructions.includes(auth.path)); assert.equal(details.instructions.includes(auth.token), false);
+  assert.deepEqual(await (await fetch(`${url}/instructions`, { headers })).json(), details);
+  assert.equal((await fetch(`${url}/instructions`, { headers: { ...headers, "x-bridge-codex-thread-id": "thread-other" } })).status, 403);
+  assert.equal((await fetch(`${url}/instructions`, { headers: { authorization: headers.authorization } })).status, 403);
+  assert.equal((await fetch(`${url}/instructions`, { headers: { ...headers, authorization: `Bearer ${"A".repeat(43)}` } })).status, 401);
+  assert.equal((await fetch(`${url}/instructions`, { headers: { ...headers, origin: "https://other.invalid" } })).status, 403);
+  assert.equal((await fetch(`${url}/instructions`, { method: "POST", headers })).status, 404);
+  assert.equal(f.sent.length, 0, "reading instructions never uploads a file");
+  f.store.completeTurnRoute("turn-a", "completed");
+  assert.equal((await fetch(`${url}/instructions`, { headers })).status, 409);
+  assert.equal(f.sent.length, 0);
+});
+
 test("the local API and command client deliver files without a Web connection or a destination argument", async t => {
   const f = await fixture(t);
   const server = new AgentFileServer(f.service);
@@ -154,14 +188,12 @@ test("the local API and command client deliver files without a Web connection or
   assert.equal((await post({ path: f.path, requestId: "wrong-auth" }, { authorization: "Bearer invalid" })).status, 401);
   assert.equal((await post({ path: f.path, requestId: "destination", channelId: "C-other" })).status, 400);
   assert.equal((await fetch(url)).status, 404);
-  const result = await new Promise<{ code: number | null; text: string; error: string }>((done, reject) => {
-    const child = spawn(process.execPath, [resolve("scripts/send-file.mjs"), "--context", auth.path,
-      "--path", f.path, "--request-id", "cli-1", "--caption", "File from Codex"],
-    { env: { ...process.env, CODEX_THREAD_ID: f.session.codexThreadId } });
-    let text = "", error = "";
-    child.stdout.on("data", chunk => { text += chunk; }); child.stderr.on("data", chunk => { error += chunk; });
-    child.on("error", reject); child.on("close", code => done({ code, text, error }));
-  });
+  const env = { ...process.env, CODEX_THREAD_ID: f.session.codexThreadId };
+  const help = await runFileCommand(["--context", auth.path, "--help"], env);
+  assert.equal(help.code, 0, help.error); assert.equal(f.sent.length, 0);
+  assert.equal(help.text.includes(auth.token), false);
+  assert.equal(help.text.trim(), (await f.service.readInstructions(auth.token, f.session.codexThreadId)).instructions);
+  const result = await runFileCommand(["--context", auth.path, "--path", f.path, "--request-id", "cli-1", "--caption", "File from Codex"], env);
   assert.equal(result.code, 0, result.error); assert.equal(JSON.parse(result.text).status, "sent");
   assert.equal(result.text.includes(auth.token), false); assert.equal(f.sent.length, 1);
   const repeat = await post({ path: f.path, requestId: "cli-1", caption: "File from Codex" });
@@ -187,20 +219,14 @@ test("two concurrent Codex command clients keep files isolated and reject exchan
   f.store.setSessionOwnerTurn(second.id, secondSource, "turn-b");
   const b = await credential(f.service.prepare(second, secondSource, "turn-b")!);
   assert.notEqual(a.path, b.path); assert.notEqual(a.token, b.token);
-  const invoke = (context: string, path: string, caller: string | undefined) => new Promise<{
-    code: number | null; text: string; error: string
-  }>((done, reject) => {
+  const invoke = (context: string, path: string, caller: string | undefined) => {
     const env = { ...process.env };
     delete env.CODEX_THREAD_ID;
     if (caller !== undefined) env.CODEX_THREAD_ID = caller;
     // The legacy variable must not rescue a missing canonical identity.
     env.CODEX_SESSION_ID = f.session.codexThreadId;
-    const child = spawn(process.execPath, [resolve("scripts/send-file.mjs"), "--context", context,
-      "--path", path, "--request-id", "same-id-in-independent-contexts"], { env });
-    let text = "", error = "";
-    child.stdout.on("data", chunk => { text += chunk; }); child.stderr.on("data", chunk => { error += chunk; });
-    child.on("error", reject); child.on("close", code => done({ code, text, error }));
-  });
+    return runFileCommand(["--context", context, "--path", path, "--request-id", "same-id-in-independent-contexts"], env);
+  };
   const apiCalls = t.mock.method(f.service, "send");
   const wrong = await Promise.all([invoke(b.path, f.path, f.session.codexThreadId),
     invoke(a.path, secondFile, second.codexThreadId), invoke(a.path, f.path, undefined)]);

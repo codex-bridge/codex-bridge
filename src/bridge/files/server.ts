@@ -28,13 +28,20 @@ export class AgentFileServer {
       response.end(JSON.stringify(body));
     };
     try {
-      if (request.method !== "POST" || request.url !== "/api/agent/files") throw new FileDeliveryError(404, "Not found.");
+      const instructions = request.method === "GET" && request.url === "/api/agent/files/instructions";
+      if (!instructions && (request.method !== "POST" || request.url !== "/api/agent/files")) throw new FileDeliveryError(404, "Not found.");
       const address = this.server.address() as AddressInfo;
       if (request.headers.host !== `127.0.0.1:${address.port}` || request.headers.origin || request.headers["sec-fetch-site"] === "cross-site") {
         throw new FileDeliveryError(403, "Agent file delivery requires a local command client.");
       }
       const token = /^Bearer ([A-Za-z0-9_-]{43})$/.exec(request.headers.authorization ?? "")?.[1];
       if (!token) throw new FileDeliveryError(401, "A file delivery context is required.");
+      const rawCaller = request.headers["x-bridge-codex-thread-id"];
+      const caller = typeof rawCaller === "string" ? rawCaller : undefined;
+      if (instructions) {
+        json(200, await this.delivery.readInstructions(token, caller));
+        return;
+      }
       if (request.headers["content-type"]?.split(";", 1)[0]?.trim() !== "application/json") throw new FileDeliveryError(415, "Expected application/json.");
       const chunks: Buffer[] = []; let size = 0;
       for await (const chunk of request) {
@@ -45,8 +52,7 @@ export class AgentFileServer {
       let input: unknown;
       try { input = JSON.parse(Buffer.concat(chunks).toString("utf8")); }
       catch { throw new FileDeliveryError(400, "Invalid JSON request."); }
-      const caller = request.headers["x-bridge-codex-thread-id"];
-      const result = await this.delivery.send(token, input, typeof caller === "string" ? caller : undefined);
+      const result = await this.delivery.send(token, input, caller);
       json(result.status === "sent" ? 200 : 502, result);
     } catch (error) {
       json(error instanceof FileDeliveryError ? error.statusCode : 500,

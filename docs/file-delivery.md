@@ -3,8 +3,10 @@
 In a bound Telegram chat/Topic or Slack thread, ask Codex to send a local file,
 for example: "Create the report and send me the PDF here."
 
-Bridge supplies a command for that conversation. Codex provides a local path and
-an optional caption; Bridge chooses the destination from its own turn route.
+Bridge supplies a short discovery command for that conversation. Only when a
+file is needed does Codex fetch the complete sending instructions. It then
+provides a local path and an optional caption; Bridge chooses the destination
+from its own turn route.
 Files are delivered as ordinary attachments, without conversion or external
 hosting. The first release accepts one regular file per call, up to 50,000,000
 bytes, and an optional caption of at most 1000 UTF-16 code units. Web file
@@ -73,7 +75,24 @@ Sending a file never changes session ownership or falls back to another chat.
 ## Local command and API
 
 The entry point is `scripts/send-file.mjs`, executed with Bridge's Node binary.
-Codex receives a shell-quoted command with a private context-file path:
+The normal `additionalContext` includes only a short discovery sentence and a
+shell-quoted command with a private context-file path:
+
+```text
+node /path/to/bridge/scripts/send-file.mjs --context /private/context.json --help
+```
+
+`--help` calls the read-only `GET /api/agent/files/instructions` endpoint and
+prints the complete sending command, limits, and identity/retry/sandbox rules.
+It requires the same bearer, caller-session check, and active turn as sending.
+The detailed instructions enter the model's tool output only when requested
+and still occupy context once read. The saving is in the default injection.
+It does not read an outgoing file, upload, allocate a new context, consume a
+request ID, or use Telegram/Slack write quota. Missing or expired authorization
+is rejected rather than guessing another conversation. A failed help request
+reports that no file was sent.
+
+After reading the instructions, Codex can send:
 
 ```text
 node /path/to/bridge/scripts/send-file.mjs --context /private/context.json --path /path/report.pdf --request-id report-1 --caption "Report"
@@ -86,7 +105,7 @@ They expire with their turn, have an additional 24-hour ceiling, and are removed
 on normal cleanup/shutdown. Files left by an abrupt exit cannot authenticate to
 a restarted Bridge.
 
-The command calls `POST /api/agent/files` on a separate, automatically allocated
+Sending calls `POST /api/agent/files` on a separate, automatically allocated
 loopback listener. It starts when Telegram or Slack is enabled, even with Web
 disabled. It uses bearer authentication and does not acquire a Web window lease.
 The endpoint accepts only these JSON fields:
@@ -103,7 +122,7 @@ It does not accept platform, channel, chat, Topic, or thread overrides. Calls
 from browsers, cross-origin requests, invalid contexts, and oversized request
 bodies are rejected. Bot tokens remain inside Bridge.
 
-The command sets the required `X-Bridge-Codex-Thread-Id` header from its runtime
+Both modes set the required `X-Bridge-Codex-Thread-Id` header from runtime
 identity automatically. Supplying a bearer without this independent caller
 field, or with a different thread ID, returns HTTP 403. That header is a
 cross-check and does not select the destination or replace bearer authentication.

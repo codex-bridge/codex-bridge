@@ -83,10 +83,8 @@ export class FileDeliveryService {
     const current = grant;
     if (current.context) return current.context;
     current.context = {
-      instruction: ["When asked, send a local file here (max 50 MB; caption 1000 chars):",
-        `${this.endpoint.command} --context ${quoteFileCommandArgument(current.contextPath)} --path <absolute-file-path> --request-id <unique-id> [--caption <text>]`,
-        "Quote arguments; use this turn's context. Keep credentials private; never override CODEX_THREAD_ID.",
-        "Reuse request IDs; don't bypass failed/unknown results with new IDs. Follow sandbox approval rules."
+      instruction: ["To send a file here, first read instructions:",
+        `${this.endpoint.command} --context ${quoteFileCommandArgument(current.contextPath)} --help`
       ].join("\n"),
       bind: id => { current.turnId = id; },
       revoke: () => { this.remove(current); }
@@ -108,12 +106,33 @@ export class FileDeliveryService {
       selected?.id === grant.session.id && selected.codexArchivedAt === null;
   }
 
-  async send(token: string, input: unknown, callerThreadId: string | undefined): Promise<FileDeliveryResult> {
+  private grantForCaller(token: string, callerThreadId: string | undefined): Grant {
     const grant = this.grants.get(token);
     if (!grant) throw new FileDeliveryError(401, "File delivery context is unavailable.");
     if (!callerThreadId || callerThreadId !== grant.session.codexThreadId) {
       throw new FileDeliveryError(403, "Caller Codex session does not match this file delivery context.");
     }
+    return grant;
+  }
+
+  async readInstructions(token: string, callerThreadId: string | undefined): Promise<{ instructions: string }> {
+    const grant = this.grantForCaller(token, callerThreadId);
+    if (!await this.isCurrent(grant)) throw new FileDeliveryError(409, "This turn or conversation is no longer available for file delivery.");
+    const command = this.endpoint?.command;
+    if (!command) throw new FileDeliveryError(503, "File delivery is unavailable.");
+    return { instructions: [
+      "Send a local regular file to this conversation only when the user requests it:",
+      `${command} --context ${quoteFileCommandArgument(grant.contextPath)} --path <absolute-file-path> --request-id <unique-id> [--caption <text>]`,
+      "Quote arguments for the current shell. Maximum file size: 50 MB (50,000,000 bytes); caption: 1000 UTF-16 code units.",
+      "Use this turn's context. Keep credentials private and never override CODEX_THREAD_ID. Bridge fixes the destination; do not supply a recipient.",
+      "Reuse the same request ID and arguments for the same send attempt. Do not bypass failed or unknown results with a new ID.",
+      "The result is sent, failed, or unknown. If unknown, check the chat before another delivery; a timeout does not prove failure.",
+      "The file must be readable on the Bridge host. This command calls local HTTP; follow current sandbox and approval rules."
+    ].join("\n") };
+  }
+
+  async send(token: string, input: unknown, callerThreadId: string | undefined): Promise<FileDeliveryResult> {
+    const grant = this.grantForCaller(token, callerThreadId);
     if (!validFileDeliveryInput(input)) throw new FileDeliveryError(400, "Expected an absolute file path, requestId, and optional caption.");
     if (!await this.isCurrent(grant)) throw new FileDeliveryError(409, "This turn or conversation is no longer available for file delivery.");
     const fingerprint = createHash("sha256").update(JSON.stringify([input.path, input.caption ?? ""])).digest("hex");
