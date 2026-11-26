@@ -6,16 +6,18 @@ import type {
 import { logger } from "../../logging/logger.js";
 import type { SessionRecord } from "../../shared/types.js";
 import type { SessionProviderStateService } from "../sessions/provider-state.js";
-import { createMessage } from "../messages/factory.js";
-import type { MessageSpec } from "../messages/types.js";
+import { createActivityMessage } from "../messages/factory.js";
 import type { WorkflowAppend } from "../progress/workflow-sequence.js";
+import type { BridgeMessageOperations } from "../messages/operations.js";
+import { KeyedQueue } from "../../shared/keyed-queue.js";
+import { truncateTemporaryMessageSpec } from "../messages/temporary.js";
 import {
   getRateLimitLeftPercent,
   getRateLimitThreshold,
   getRateLimitWindowKey,
   isRateLimitResetDetected,
   summarizeRateLimitWindow,
-  type RateLimitThresholdState
+  type RateLimitObservation
 } from "./rate-limit-policy.js";
 
 type RateLimitStore = Pick<{
@@ -31,22 +33,43 @@ export type RateLimitNotifierDependencies = {
   isSameRateLimitBucket: (left: AppServerRateLimitBucket, right: AppServerRateLimitsStatus) => boolean;
   formatRateLimitWindowLabel: (status: AppServerRateLimitsStatus | AppServerRateLimitBucket, kind: "primary" | "secondary") => string;
   formatRateLimitWindow: (window: AppServerRateLimitWindow) => string;
-  sendLongSpec: (chatId: string, messageSpec: MessageSpec, options?: { disable_notification?: boolean }) => Promise<unknown>;
+  getSessionDirectory: (session: SessionRecord) => string;
+  sendMessageSpec: BridgeMessageOperations["sendMessageSpec"];
 };
 
+type Notice = {
+  group: string;
+  kind: "warning" | "reset";
+  threshold: number | null;
+  label: string;
+  window: AppServerRateLimitWindow;
+  fingerprint: string;
+};
+type Attempt = { lowestThreshold: number | null; reset: boolean };
+const MAX_TRACKED = 2048;
+function remember<K, V>(map: Map<K, V>, key: K, value: V): void {
+  map.set(key, value);
+  if (map.size > MAX_TRACKED) map.delete(map.keys().next().value!);
+}
+
 export class RateLimitNotifier {
-  private readonly thresholdState = new Map<string, RateLimitThresholdState>();
-  private readonly sentNotifications = new Set<string>();
+  private readonly observations = new Map<string, RateLimitObservation>();
+  private readonly attempted = new Map<string, Attempt>();
+  private readonly pending = new Map<string, Map<string, Notice>>();
+  private readonly deliveries = new KeyedQueue();
+  private generation = 0;
   private readonly recentSessionByThread = new Map<string, { sessionId: string; updatedAt: number }>();
 
   constructor(private readonly deps: RateLimitNotifierDependencies) {}
 
   rememberSession(threadId: string, sessionId: string): void {
-    this.recentSessionByThread.set(threadId, { sessionId, updatedAt: Date.now() });
+    remember(this.recentSessionByThread, threadId, { sessionId, updatedAt: Date.now() });
   }
 
   clearSessionRoutes(): void {
+    this.generation++;
     this.recentSessionByThread.clear();
+    this.pending.clear();
   }
 
   async handleRateLimitsUpdate(rateLimits: AppServerRateLimitsStatus, inFlightThreadIds: Iterable<string>): Promise<void> {
@@ -73,33 +96,35 @@ export class RateLimitNotifier {
 
     for (const { bucket, label, sessions } of modelBucketTargets.values()) {
       await this.maybeNotifyThreshold(
-        `model:${bucket.limitId}:primary`,
+        bucket.limitId,
         `${label} ${this.deps.formatRateLimitWindowLabel(bucket, "primary")}`,
         bucket.primary,
-        sessions
+        sessions,
+        "primary"
       );
       await this.maybeNotifyThreshold(
-        `model:${bucket.limitId}:secondary`,
+        bucket.limitId,
         `${label} ${this.deps.formatRateLimitWindowLabel(bucket, "secondary")}`,
         bucket.secondary,
-        sessions
+        sessions,
+        "secondary"
       );
     }
 
     if (accountTargets.length > 0) {
       await this.maybeNotifyThreshold(
-        "default:primary",
+        rateLimits.limitId,
         this.deps.formatRateLimitWindowLabel(rateLimits, "primary"),
         rateLimits.primary,
         accountTargets,
-        "Codex account · rate limit"
+        "primary"
       );
       await this.maybeNotifyThreshold(
-        "default:secondary",
+        rateLimits.limitId,
         this.deps.formatRateLimitWindowLabel(rateLimits, "secondary"),
         rateLimits.secondary,
         accountTargets,
-        "Codex account · rate limit"
+        "secondary"
       );
     }
   }
@@ -126,79 +151,110 @@ export class RateLimitNotifier {
   }
 
   private async maybeNotifyThreshold(
-    key: string,
-    label: string,
-    window: AppServerRateLimitWindow | null,
-    targetSessions: SessionRecord[],
-    title?: string
+    bucket: string, label: string, window: AppServerRateLimitWindow | null,
+    targetSessions: SessionRecord[], slot: "primary" | "secondary"
   ): Promise<void> {
     if (!window) return;
     const leftPercent = getRateLimitLeftPercent(window);
     if (leftPercent === null) return;
-    const threshold = getRateLimitThreshold(leftPercent);
+    const threshold = getRateLimitThreshold(leftPercent, window.windowDurationMins);
     const resetsAt = getRateLimitWindowKey(window);
-    const previousState = this.thresholdState.get(key);
-    const resetWindowChanged = Boolean(previousState && previousState.resetsAt !== resetsAt);
-    const resetDetected = isRateLimitResetDetected(previousState ?? null, leftPercent);
-    const previous = previousState && previousState.resetsAt === resetsAt ? previousState.threshold : undefined;
-    if (resetDetected) await this.notifyReset(label, window, targetSessions, title);
-    if (threshold === null) {
-      this.thresholdState.set(key, { threshold: null, resetsAt, leftPercent });
-      return;
-    }
-    this.thresholdState.set(key, { threshold, resetsAt, leftPercent });
-    if (threshold === 0) {
-      if (previous === threshold || (resetWindowChanged && !resetDetected)) return;
-      await this.notifyWarning(label, window, threshold, targetSessions, title);
-      return;
-    }
-    if (previous === undefined || (previous !== threshold && (previous === null || threshold <= previous))) {
-      await this.notifyWarning(label, window, threshold, targetSessions, title);
+    const group = JSON.stringify([bucket, window.windowDurationMins ?? slot, resetsAt]);
+    const previous = this.observations.get(group);
+    const reset = isRateLimitResetDetected(previous ?? null, leftPercent);
+    remember(this.observations, group, { leftPercent });
+    for (const session of targetSessions) {
+      const notices = this.pending.get(session.id) ?? new Map<string, Notice>();
+      const pending = notices.get(group);
+      const kind = reset || leftPercent === 100 && pending?.kind === "reset" ? "reset" : "warning";
+      const notice: Notice = { group, kind, threshold, label, window,
+        fingerprint: JSON.stringify([kind, threshold, label, this.deps.formatRateLimitWindow(window)]) };
+      if ((kind === "reset" || threshold !== null) && this.shouldSend(session.telegramChatId, notice)) {
+        if (pending?.fingerprint !== notice.fingerprint) remember(notices, group, notice);
+        remember(this.pending, session.id, notices);
+      } else {
+        notices.delete(group);
+        if (!notices.size) this.pending.delete(session.id);
+      }
+      if (kind === "warning" && threshold === 0 && notices.has(group)) {
+        await this.deps.appendWorkflowMessage(session, () => this.deliver(
+          session, session.telegramChatId, async () => {
+            const current = await this.deps.resolveNotificationSession(session.codexThreadId);
+            return current?.id === session.id && current.telegramChatId === session.telegramChatId;
+          }, undefined, true));
+      }
     }
   }
 
-  private async notifyWarning(label: string, window: AppServerRateLimitWindow, threshold: number, sessions: SessionRecord[], title?: string): Promise<void> {
-    const prefix = threshold === 0 ? `${label} limit exhausted.` : `${label} limit warning: ${threshold}% left.`;
-    await this.notifySessions("warning", label, window, sessions, title, [prefix, this.deps.formatRateLimitWindow(window)]);
+  private shouldSend(sourceId: string, notice: Notice): boolean {
+    const previous = this.attempted.get(JSON.stringify([notice.group, sourceId]));
+    if (notice.kind === "reset") return !previous?.reset;
+    return notice.threshold !== null && (previous?.lowestThreshold == null || notice.threshold < previous.lowestThreshold);
   }
 
-  private async notifyReset(label: string, window: AppServerRateLimitWindow, sessions: SessionRecord[], title?: string): Promise<void> {
-    await this.notifySessions("reset", label, window, sessions, title, [`${label} limit reset`, this.deps.formatRateLimitWindow(window)]);
-  }
-
-  private async notifySessions(
-    kind: "warning" | "reset",
-    label: string,
-    window: AppServerRateLimitWindow,
-    sessions: SessionRecord[],
-    title: string | undefined,
-    lines: string[]
-  ): Promise<void> {
-    const notifiedChatIds = new Set<string>();
-    for (const session of sessions) {
-      const chatId = session.telegramChatId;
-      if (notifiedChatIds.has(chatId)) continue;
-      notifiedChatIds.add(chatId);
-      const threshold = kind === "warning" ? getRateLimitThreshold(getRateLimitLeftPercent(window) ?? 0) : null;
-      const key = [chatId, kind, label, threshold ?? "reset", getRateLimitWindowKey(window) ?? "unknown-reset"].join(":");
-      if (this.sentNotifications.has(key)) continue;
-      this.sentNotifications.add(key);
-      const messageTitle = title ?? `${label} · rate limit`;
-      const messageSpec = createMessage({
-        kind: "system",
-        scope: "global",
-        titleLabel: messageTitle,
-        body: lines.map((line) => ({ type: "text" as const, text: line }))
+  private markAttempt(sourceId: string, notices: Notice[]): void {
+    for (const notice of notices) {
+      const key = JSON.stringify([notice.group, sourceId]);
+      const previous = this.attempted.get(key);
+      remember(this.attempted, key, {
+        lowestThreshold: notice.kind === "warning" ? notice.threshold : previous?.lowestThreshold ?? null,
+        reset: notice.kind === "reset" || previous?.reset === true
       });
-      logger.info("bridge.rate_limit.notification", {
-        kind,
-        chatId,
-        title: messageTitle,
-        label,
-        threshold,
-        window: summarizeRateLimitWindow(window)
-      });
-      await this.deps.appendWorkflowMessage(session, () => this.deps.sendLongSpec(chatId, messageSpec));
     }
+  }
+
+  deliverBeforeActions(session: SessionRecord, sourceId: string, canSend: () => Promise<boolean>,
+    signal?: AbortSignal): Promise<boolean> {
+    return this.deliver(session, sourceId, canSend, signal);
+  }
+
+  private deliver(session: SessionRecord, sourceId: string, canSend: () => Promise<boolean>,
+    signal?: AbortSignal, exhaustedOnly = false): Promise<boolean> {
+    const generation = this.generation;
+    return this.deliveries.run(sourceId, async () => {
+      const pending = this.pending.get(session.id);
+      if (!pending || signal?.aborted || generation !== this.generation) return false;
+      const notices = [...pending.values()].filter(notice => this.shouldSend(sourceId, notice) &&
+        (!exhaustedOnly || notice.kind === "warning" && notice.threshold === 0));
+      if (!notices.length) return false;
+      let attempted = false;
+      const eligible = async () => {
+        if (signal?.aborted || generation !== this.generation || !await canSend()) return false;
+        return !signal?.aborted && generation === this.generation &&
+          notices.every(notice => this.pending.get(session.id)?.get(notice.group) === notice);
+      };
+      const authorize = async () => {
+        if (!await eligible()) return false;
+        attempted = true;
+        this.markAttempt(sourceId, notices);
+        return true;
+      };
+      try {
+        if (!await eligible()) return false;
+        const sent = await this.deps.sendMessageSpec(sourceId, truncateTemporaryMessageSpec(createActivityMessage({
+          kind: "system", titleLabel: "Rate limit",
+          session: { id: session.id, directory: this.deps.getSessionDirectory(session) },
+          body: notices.map(notice => ({ type: "text", text: `${notice.label}: ${notice.kind === "reset" ? "limit reset. " :
+            notice.threshold === 0 ? "limit exhausted. " : ""}${this.deps.formatRateLimitWindow(notice.window)}` }))
+        })), { disable_notification: true, canSend: authorize, deliverySignal: signal });
+        if (sent && generation === this.generation) {
+          attempted = true;
+          this.markAttempt(sourceId, notices);
+        }
+        if (attempted) logger.info("bridge.rate_limit.notification", { sessionId: session.id, chatId: sourceId,
+          windows: notices.map(notice => ({ kind: notice.kind, label: notice.label, threshold: notice.threshold,
+            window: summarizeRateLimitWindow(notice.window) })) });
+        return sent !== null;
+      } catch (error) {
+        if (!signal?.aborted) logger.warn("bridge.rate_limit.delivery_failed", { sessionId: session.id, error: String(error) });
+        return false;
+      } finally {
+        // Only an actual attempt consumes notices; cancellation keeps the latest snapshot.
+        if (attempted && generation === this.generation) {
+          for (const notice of notices) if (pending.get(notice.group) === notice) pending.delete(notice.group);
+          if (!pending.size && this.pending.get(session.id) === pending) this.pending.delete(session.id);
+        }
+      }
+    });
   }
 }

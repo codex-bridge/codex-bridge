@@ -175,6 +175,8 @@ also lets you release ownership back to external Codex when Bridge permits it.
   summaries, with Run limited to execution statistics, and coalesces Working
   status changes at a minimum 20-second interval; its clock does not refresh
   continuously.
+- Quota reminders are tracked separately by reset time. Ordinary updates are
+  combined before Actions; exhausted limits are reported immediately.
 - Successful automatic approval reviews stay quiet. Review problems, approval
   requests and questions remain visible. MCP connection status appears as a
   separate subdued message before Actions, once per changed session state.

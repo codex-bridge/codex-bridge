@@ -1,864 +1,234 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import test from "node:test";
-
-import { BridgeService } from "../src/bridge/service.js";
-import type { BridgeMessageOptions, BridgeMessageTransport } from "../src/bridge/transport.js";
-import type { CodexAppServerClient } from "../src/codex/client.js";
-import type { AppConfig } from "../src/config/index.js";
+import { RateLimitNotifier } from "../src/bridge/notifications/rate-limit-notifier.js";
+import { getRateLimitThreshold } from "../src/bridge/notifications/rate-limit-policy.js";
+import { formatRateLimitWindow, formatRateLimitWindowLabel, isSameRateLimitBucket, pickModelRateLimitBucket } from "../src/bridge/status/formatters.js";
+import type { AppServerRateLimitWindow, AppServerRateLimitsStatus } from "../src/codex/client.js";
 import type { SessionRecord } from "../src/shared/types.js";
-import { BridgeStore } from "../src/store/index.js";
+import type { MessageSpec } from "../src/bridge/messages/types.js";
+import type { BridgeMessageOptions } from "../src/bridge/transport.js";
+import { renderLegacyMessage } from "../src/bridge/messages/legacy-adapter.js";
+import { renderSlackMessageSpec } from "../src/slack/message-renderer.js";
+import { renderTelegramMessageSpec } from "../src/telegram/message-renderer.js";
+import { logger } from "../src/logging/logger.js";
 
-type TestNotificationSessionContext = { remember: (session: SessionRecord) => void };
+logger.configureOutput({ console: "none", file: false });
+const resetA = Date.UTC(2030, 0, 1), resetB = Date.UTC(2030, 0, 2);
+const session = { id: "session", codexThreadId: "thread", telegramChatId: "chat", pathKey: "/project" } as SessionRecord;
+const window = (leftPercent: number, resetsAt: number | null = resetA, windowDurationMins = 300): AppServerRateLimitWindow =>
+  ({ label: null, windowDurationMins, leftPercent, usedPercent: null, resetsAt });
+const status = (primary: AppServerRateLimitWindow | null, secondary: AppServerRateLimitWindow | null = null): AppServerRateLimitsStatus =>
+  ({ limitId: "codex", limitName: null, planType: null, primary, secondary, byLimitId: {}, resetCreditsAvailable: null });
 
-function testConfig(databasePath: string): AppConfig {
-  return {
-    telegramBotToken: "",
-    telegramAllowedChatIds: null,
-    slackEnabled: true,
-    slackBotToken: "xoxb-test",
-    slackAppToken: "xapp-test",
-    slackSigningSecret: "secret",
-    slackSocketClientPingTimeoutMs: 15_000,
-    slackSocketServerPingTimeoutMs: 45_000,
-    bridgeCallbackSecret: null,
-    slackAllowedChannelIds: null,
-    bridgeDbFile: databasePath,
-    codexTransport: "stdio",
-    codexAppServerCommand: "codex",
-    codexAppServerArgs: ["app-server"],
-    codexAppServerWsUrl: null,
-    codexModel: null,
-    codexEffort: "medium",
-    codexSummary: "auto",
-    codexApprovalPolicy: "on-request",
-    codexSandboxMode: "workspaceWrite",
-    codexWritableRoots: [],
-    codexNetworkAccess: false,
-    codexPermissionMode: "default",
-    codexPersonality: "pragmatic",
-    codexServiceName: "codex-bridge",
-    codexSkillExtraRoots: [],
-    codexAutoCompactOnIncompatibleHistory: false
-  };
+function fixture() {
+  const sessions = new Map([[session.id, session]]), models = new Map<string, string>();
+  const writes: Array<{ source: string; spec: MessageSpec; options?: BridgeMessageOptions }> = [];
+  let beforeSend: (options?: BridgeMessageOptions) => Promise<void> = async () => {};
+  let throwAfterAuthorization = false;
+  let boundaries = 0;
+  const notifier = new RateLimitNotifier({
+    store: { getSessionById: async id => sessions.get(id) ?? null },
+    resolveNotificationSession: async thread => [...sessions.values()].find(s => s.codexThreadId === thread) ?? null,
+    sessionProviderState: { resolveModelForRateLimit: async s => models.get(s.id) ?? null },
+    pickModelRateLimitBucket, isSameRateLimitBucket, formatRateLimitWindowLabel, formatRateLimitWindow,
+    getSessionDirectory: s => s.pathKey,
+    appendWorkflowMessage: async (_session, operation) => { boundaries++; return operation(); },
+    sendMessageSpec: async (source, spec, options) => {
+      await beforeSend(options);
+      if (await options?.canSend?.() === false) return null;
+      if (throwAfterAuthorization) throw new Error("unknown network outcome");
+      writes.push({ source, spec, options }); return { message_id: String(writes.length) };
+    }
+  });
+  return { notifier, writes, sessions, models, boundaries: () => boundaries,
+    setBeforeSend: (callback: typeof beforeSend) => { beforeSend = callback; },
+    failSend: () => { throwAfterAuthorization = true; },
+    update: (value: AppServerRateLimitsStatus, threads = ["thread"]) => notifier.handleRateLimitsUpdate(value, threads),
+    flush: (s = session, canSend = async () => true, signal?: AbortSignal) => notifier.deliverBeforeActions(s, s.telegramChatId, canSend, signal),
+    text: () => writes.map(w => renderLegacyMessage(w.spec)).join("\n") };
 }
 
-test("rate limit warnings are not broadcast to known Slack chats without an active turn target", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "codex-bridge-rate-limit-warning-test-"));
-  const databasePath = join(directory, "bridge.sqlite");
-  const store = new BridgeStore(databasePath);
-  const sends: Array<{ chatId: string; text: string; options?: BridgeMessageOptions }> = [];
-  const service = new BridgeService(
-    testConfig(databasePath),
-    store,
-    {} as unknown as CodexAppServerClient
-  );
-  const transport: BridgeMessageTransport = {
-    name: "test",
-    canHandle: () => true,
-    sendMessage: async (chatId, text, options) => {
-      sends.push({ chatId, text, options });
-      return { message_id: String(sends.length) };
-    },
-    editMessageText: async () => true,
-    deleteMessage: async () => true,
-    clearMessageActions: async () => true,
-    sendTyping: async () => undefined
-  };
-  service.registerMessageTransport(transport);
-
-  try {
-    await store.ensureChat("slack:T123:D123");
-    const notificationService = service as unknown as {
-      handleAppServerNotification(notification: unknown): Promise<void>;
-    };
-
-    await notificationService.handleAppServerNotification({
-      method: "account/rateLimits/updated",
-      params: {
-        rateLimits: {
-          limitId: "codex",
-          primary: {
-            leftPercent: 87,
-            windowDurationMins: 10080
-          },
-          secondary: null
-        }
-      }
-    });
-
-    assert.equal(sends.length, 0);
-  } finally {
-    store.close();
-    await rm(directory, { recursive: true, force: true });
-  }
-});
-
-test("rate limit warnings are sent only to the current Slack session thread", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "codex-bridge-rate-limit-target-test-"));
-  const databasePath = join(directory, "bridge.sqlite");
-  const store = new BridgeStore(databasePath);
-  const sends: Array<{ chatId: string; text: string; options?: BridgeMessageOptions }> = [];
-  const service = new BridgeService(
-    testConfig(databasePath),
-    store,
-    {} as unknown as CodexAppServerClient
-  );
-  const transport: BridgeMessageTransport = {
-    name: "test",
-    canHandle: () => true,
-    sendMessage: async (chatId, text, options) => {
-      sends.push({ chatId, text, options });
-      return { message_id: String(sends.length) };
-    },
-    editMessageText: async () => true,
-    deleteMessage: async () => true,
-    clearMessageActions: async () => true,
-    sendTyping: async () => undefined
-  };
-  service.registerMessageTransport(transport);
-
-  try {
-    await store.ensureChat("slack:T123:CROOT");
-    const currentSession = await store.upsertDiscoveredSession({
-      telegramChatId: "slack:T123:CROOT:111.222",
-      codexThreadId: "thread-current",
-      pathKey: directory,
-      currentCwd: directory,
-      displayName: "current",
-      latestActivityAt: Date.now()
-    });
-    await store.upsertDiscoveredSession({
-      telegramChatId: "slack:T123:CROOT:333.444",
-      codexThreadId: "thread-other",
-      pathKey: directory,
-      currentCwd: directory,
-      displayName: "other",
-      latestActivityAt: Date.now()
-    });
-    const testService = service as unknown as {
-      notificationSessionContext: TestNotificationSessionContext;
-      handleAppServerNotification(notification: unknown): Promise<void>;
-    };
-    testService.notificationSessionContext.remember(currentSession);
-
-    await testService.handleAppServerNotification({
-      method: "turn/started",
-      params: {
-        threadId: "thread-current",
-        turn: {
-          id: "turn-current"
-        }
-      }
-    });
-    await testService.handleAppServerNotification({
-      method: "account/rateLimits/updated",
-      params: {
-        rateLimits: {
-          limitId: "codex",
-          primary: {
-            leftPercent: 87,
-            windowDurationMins: 10080
-          },
-          secondary: null
-        }
-      }
-    });
-
-    const warnings = sends.filter((send) => send.text.includes("limit warning"));
-    assert.equal(warnings.length, 1);
-    assert.equal(warnings[0]?.chatId, "slack:T123:CROOT:111.222");
-    assert.match(warnings[0]?.text ?? "", /^Codex account · rate limit\n/);
-    assert.match(warnings[0]?.text ?? "", /weekly limit warning: 90% left/);
-    assert.match(warnings[0]?.text ?? "", /87% left/);
-  } finally {
-    store.close();
-    await rm(directory, { recursive: true, force: true });
-  }
-});
-
-test("model rate limit warnings keep the matching session title", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "codex-bridge-rate-limit-model-target-test-"));
-  const databasePath = join(directory, "bridge.sqlite");
-  const store = new BridgeStore(databasePath);
-  const sends: Array<{ chatId: string; text: string; options?: BridgeMessageOptions }> = [];
-  const config = testConfig(databasePath);
-  const service = new BridgeService(
-    config,
-    store,
-    {
-      readCodexConfigSnapshot: async () => ({ model: "gpt-5.3-codex-spark" })
-    } as unknown as CodexAppServerClient
-  );
-  const transport: BridgeMessageTransport = {
-    name: "test",
-    canHandle: () => true,
-    sendMessage: async (chatId, text, options) => {
-      sends.push({ chatId, text, options });
-      return { message_id: String(sends.length) };
-    },
-    editMessageText: async () => true,
-    deleteMessage: async () => true,
-    clearMessageActions: async () => true,
-    sendTyping: async () => undefined
-  };
-  service.registerMessageTransport(transport);
-
-  try {
-    const session = await store.upsertDiscoveredSession({
-      telegramChatId: "slack:T123:CROOT:111.222",
-      codexThreadId: "thread-current",
-      pathKey: directory,
-      currentCwd: directory,
-      displayName: "current",
-      latestActivityAt: Date.now()
-    });
-    const testService = service as unknown as {
-      notificationSessionContext: TestNotificationSessionContext;
-      handleAppServerNotification(notification: unknown): Promise<void>;
-    };
-    testService.notificationSessionContext.remember(session);
-
-    await testService.handleAppServerNotification({
-      method: "account/rateLimits/updated",
-      params: {
-        rateLimits: {
-          limitId: "codex",
-          primary: {
-            leftPercent: 100,
-            windowDurationMins: 300
-          },
-          secondary: null
-        },
-        rateLimitsByLimitId: {
-          codex_bengalfox: {
-            limitId: "codex_bengalfox",
-            limitName: "GPT-5.3-Codex-Spark",
-            primary: {
-              leftPercent: 87,
-              windowDurationMins: 300
-            },
-            secondary: null
-          }
-        }
-      }
-    });
-
-    const warnings = sends.filter((send) => send.text.includes("limit warning"));
-    assert.equal(warnings.length, 1);
-    assert.equal(warnings[0]?.chatId, "slack:T123:CROOT:111.222");
-    assert.match(warnings[0]?.text ?? "", /^GPT-5\.3-Codex-Spark 5h · rate limit\n/);
-    assert.match(warnings[0]?.text ?? "", /GPT-5.3-Codex-Spark 5h limit warning: 90% left/);
-    assert.match(warnings[0]?.text ?? "", /87% left/);
-    assert.equal(warnings[0]?.options?.messageSpec?.title, "GPT-5.3-Codex-Spark 5h · rate limit");
-  } finally {
-    store.close();
-    await rm(directory, { recursive: true, force: true });
-  }
-});
-
-for (const observed of [false, true]) {
-  test(`weekly-only model excludes account 5h warnings and resets (observed model: ${observed})`, async () => {
-    const store = new BridgeStore(":memory:");
-    const sends: { chatId: string; text: string }[] = [];
-    const config = testConfig(":memory:");
-    const client = {
-      getObservedThreadModel: (id: string) => observed && id === "weekly" ? "weekly-model" : null,
-      readCodexConfigSnapshot: async (cwd: string) => ({ model: cwd.endsWith("weekly") ? "weekly-model" : "ordinary-model" })
-    } as unknown as CodexAppServerClient;
-    const service = new BridgeService(config, store, client);
-    service.registerMessageTransport({ name: "test", canHandle: () => true,
-      sendMessage: async (chatId, text) => { sends.push({ chatId, text }); return { message_id: String(sends.length) }; },
-      editMessageText: async () => true, deleteMessage: async () => true,
-      clearMessageActions: async () => true, sendTyping: async () => undefined
-    });
-    try {
-      const weekly = await store.upsertDiscoveredSession({ telegramChatId: "slack:T:C:1", codexThreadId: "weekly", pathKey: "/weekly", currentCwd: "/weekly" });
-      const ordinary = await store.upsertDiscoveredSession({ telegramChatId: "slack:T:C:2", codexThreadId: "ordinary", pathKey: "/ordinary", currentCwd: "/ordinary" });
-      const internal = service as unknown as {
-        notificationSessionContext: TestNotificationSessionContext;
-        handleAppServerNotification(notification: unknown): Promise<void>;
-      };
-      internal.notificationSessionContext.remember(weekly);
-      internal.notificationSessionContext.remember((await store.getSessionById(ordinary.id))!);
-      const update = (left: number, reset: number) => internal.handleAppServerNotification({
-        method: "account/rateLimits/updated", params: {
-          rateLimits: { limitId: "codex", primary: { leftPercent: left, windowDurationMins: 300, resetsAt: reset }, secondary: null },
-          rateLimitsByLimitId: { weekly: { limitId: "weekly", limitName: "weekly-model",
-            primary: null, secondary: { leftPercent: left, windowDurationMins: 10080, resetsAt: reset } } }
-        }
-      });
-      await update(89, 1900000000);
-      await update(100, 1900100000);
-      const weeklyMessages = sends.filter((send) => send.chatId === weekly.telegramChatId);
-      assert.ok(weeklyMessages.some((send) => send.text.includes("weekly limit warning")));
-      assert.ok(weeklyMessages.some((send) => send.text.includes("weekly limit reset")));
-      assert.ok(weeklyMessages.every((send) => !send.text.includes("5h") && !send.text.includes("Codex account")));
-      const ordinaryMessages = sends.filter((send) => send.chatId === ordinary.telegramChatId);
-      assert.ok(ordinaryMessages.some((send) => send.text.includes("5h limit warning")));
-      assert.ok(ordinaryMessages.some((send) => send.text.includes("5h limit reset")));
-    } finally { store.close(); }
+for (const [duration, expected] of [[300, [50, 20, 10, 5, 0]], [10080, [90, 80, 70, 60, 50, 40, 30, 20, 10, 5, 3, 2, 1, 0]]] as const) {
+  test(`${duration}-minute windows use their own notification thresholds`, async () => {
+    const f = fixture(), observed: number[] = [];
+    for (let left = 100; left >= 0; left--) {
+      const count = f.writes.length;
+      await f.update(status(window(left, resetA, duration))); await f.flush();
+      if (f.writes.length > count) observed.push(left);
+    }
+    assert.deepEqual(observed, [...expected]);
+    assert.equal(getRateLimitThreshold(100, duration), null);
   });
 }
 
-test("rate limit warnings are recalculated when reset time changes", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "codex-bridge-rate-limit-reset-test-"));
-  const databasePath = join(directory, "bridge.sqlite");
-  const store = new BridgeStore(databasePath);
-  const sends: Array<{ chatId: string; text: string; options?: BridgeMessageOptions }> = [];
-  const service = new BridgeService(
-    testConfig(databasePath),
-    store,
-    {} as unknown as CodexAppServerClient
-  );
-  const transport: BridgeMessageTransport = {
-    name: "test",
-    canHandle: () => true,
-    sendMessage: async (chatId, text, options) => {
-      sends.push({ chatId, text, options });
-      return { message_id: String(sends.length) };
-    },
-    editMessageText: async () => true,
-    deleteMessage: async () => true,
-    clearMessageActions: async () => true,
-    sendTyping: async () => undefined
-  };
-  service.registerMessageTransport(transport);
-
-  try {
-    const session = await store.upsertDiscoveredSession({
-      telegramChatId: "slack:T123:CROOT:111.222",
-      codexThreadId: "thread-current",
-      pathKey: directory,
-      currentCwd: directory,
-      displayName: "current",
-      latestActivityAt: Date.now()
-    });
-    const testService = service as unknown as {
-      notificationSessionContext: TestNotificationSessionContext;
-      handleAppServerNotification(notification: unknown): Promise<void>;
-    };
-    testService.notificationSessionContext.remember(session);
-
-    const sendRateLimitUpdate = async (resetsAt: number) => {
-      await testService.handleAppServerNotification({
-        method: "account/rateLimits/updated",
-        params: {
-          rateLimits: {
-            limitId: "codex",
-            primary: {
-              leftPercent: 87,
-              resetsAt,
-              windowDurationMins: 10080
-            },
-            secondary: null
-          }
-        }
-      });
-    };
-
-    await sendRateLimitUpdate(1784515470000);
-    await sendRateLimitUpdate(1784515470000);
-    await sendRateLimitUpdate(1784520000000);
-
-    const warnings = sends.filter((send) => send.text.includes("limit warning"));
-    assert.equal(warnings.length, 2);
-    assert.match(warnings[0]?.text ?? "", /^Codex account · rate limit\n/);
-    assert.match(warnings[0]?.text ?? "", /87% left/);
-    assert.match(warnings[1]?.text ?? "", /^Codex account · rate limit\n/);
-    assert.match(warnings[1]?.text ?? "", /87% left/);
-  } finally {
-    store.close();
-    await rm(directory, { recursive: true, force: true });
-  }
+test("ordinary snapshots coalesce before Actions without cutting the workflow", async () => {
+  const f = fixture();
+  for (const left of [49, 20, 11, 10]) await f.update(status(window(left)));
+  assert.equal(f.writes.length, 0); assert.equal(f.boundaries(), 0);
+  await f.flush();
+  assert.equal(f.writes.length, 1); assert.match(f.text(), /5h: 10% left/);
+  await f.flush(); assert.equal(f.writes.length, 1);
 });
 
-test("rate limit exhausted warning is not repeated for the same reset window", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "codex-bridge-rate-limit-exhausted-dedupe-test-"));
-  const databasePath = join(directory, "bridge.sqlite");
-  const store = new BridgeStore(databasePath);
-  const sends: Array<{ chatId: string; text: string; options?: BridgeMessageOptions }> = [];
-  const service = new BridgeService(
-    testConfig(databasePath),
-    store,
-    {} as unknown as CodexAppServerClient
-  );
-  const transport: BridgeMessageTransport = {
-    name: "test",
-    canHandle: () => true,
-    sendMessage: async (chatId, text, options) => {
-      sends.push({ chatId, text, options });
-      return { message_id: String(sends.length) };
-    },
-    editMessageText: async () => true,
-    deleteMessage: async () => true,
-    clearMessageActions: async () => true,
-    sendTyping: async () => undefined
-  };
-  service.registerMessageTransport(transport);
-
-  try {
-    const session = await store.upsertDiscoveredSession({
-      telegramChatId: "slack:T123:CROOT:111.222",
-      codexThreadId: "thread-current",
-      pathKey: directory,
-      currentCwd: directory,
-      displayName: "current",
-      latestActivityAt: Date.now()
-    });
-    const testService = service as unknown as {
-      notificationSessionContext: TestNotificationSessionContext;
-      handleAppServerNotification(notification: unknown): Promise<void>;
-    };
-    testService.notificationSessionContext.remember(session);
-
-    const sendRateLimitUpdate = async (resetsAt: number) => {
-      await testService.handleAppServerNotification({
-        method: "account/rateLimits/updated",
-        params: {
-          rateLimits: {
-            limitId: "codex",
-            primary: {
-              leftPercent: 0,
-              resetsAt,
-              windowDurationMins: 10080
-            },
-            secondary: null
-          }
-        }
-      });
-    };
-
-    await sendRateLimitUpdate(1784515470000);
-    await sendRateLimitUpdate(1784515470000);
-    await sendRateLimitUpdate(1784515470000);
-
-    const exhausted = sends.filter((send) => send.text.includes("limit exhausted"));
-    assert.equal(exhausted.length, 1);
-    assert.match(exhausted[0]?.text ?? "", /0% left/);
-  } finally {
-    store.close();
-    await rm(directory, { recursive: true, force: true });
+test("switching A/B/A retains independent state and never replays an old threshold", async () => {
+  const f = fixture();
+  for (const [left, reset] of [[22, resetA], [11, resetB], [22, resetA], [10, resetB], [11, resetB], [22, resetA]]) {
+    await f.update(status(window(left!, reset!, 10080))); await f.flush();
   }
+  assert.equal(f.writes.length, 3);
+  assert.match(f.text(), /22% left/); assert.match(f.text(), /11% left/); assert.match(f.text(), /10% left/);
 });
 
-test("rate limit warning is not repeated when two windows render the same threshold", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "codex-bridge-rate-limit-rendered-dedupe-test-"));
-  const databasePath = join(directory, "bridge.sqlite");
-  const store = new BridgeStore(databasePath);
-  const sends: Array<{ chatId: string; text: string; options?: BridgeMessageOptions }> = [];
-  const service = new BridgeService(
-    testConfig(databasePath),
-    store,
-    {} as unknown as CodexAppServerClient
-  );
-  const transport: BridgeMessageTransport = {
-    name: "test",
-    canHandle: () => true,
-    sendMessage: async (chatId, text, options) => {
-      sends.push({ chatId, text, options });
-      return { message_id: String(sends.length) };
-    },
-    editMessageText: async () => true,
-    deleteMessage: async () => true,
-    clearMessageActions: async () => true,
-    sendTyping: async () => undefined
-  };
-  service.registerMessageTransport(transport);
-
-  try {
-    const session = await store.upsertDiscoveredSession({
-      telegramChatId: "slack:T123:CROOT:111.222",
-      codexThreadId: "thread-current",
-      pathKey: directory,
-      currentCwd: directory,
-      displayName: "current",
-      latestActivityAt: Date.now()
-    });
-    const testService = service as unknown as {
-      notificationSessionContext: TestNotificationSessionContext;
-      handleAppServerNotification(notification: unknown): Promise<void>;
-    };
-    testService.notificationSessionContext.remember(session);
-
-    await testService.handleAppServerNotification({
-      method: "account/rateLimits/updated",
-      params: {
-        rateLimits: {
-          limitId: "codex",
-          primary: {
-            label: "weekly",
-            leftPercent: 46,
-            resetsAt: 1786436220000,
-            windowDurationMins: 10080
-          },
-          secondary: {
-            label: "weekly",
-            leftPercent: 46,
-            resetsAt: 1786436220000,
-            windowDurationMins: 10080
-          }
-        }
-      }
-    });
-
-    const warnings = sends.filter((send) => send.text.includes("weekly limit warning: 50% left"));
-    assert.equal(warnings.length, 1);
-    assert.match(warnings[0]?.text ?? "", /46% left/);
-  } finally {
-    store.close();
-    await rm(directory, { recursive: true, force: true });
-  }
+test("multiple quota groups are combined in one contextual low-emphasis message", async () => {
+  const f = fixture();
+  await f.update(status(window(49), window(89, resetB, 10080)));
+  await f.flush();
+  const spec = f.writes[0]!.spec;
+  assert.equal(f.writes.length, 1); assert.equal(spec.title, "Rate limit · /project");
+  assert.equal(spec.presentation, "activity"); assert.deepEqual(spec.actions, []);
+  assert.match(f.text(), /5h: 49% left/); assert.match(f.text(), /weekly: 89% left/);
+  assert.equal(renderSlackMessageSpec("slack:T:C", spec, null)[0]!.type, "context");
+  assert.match(renderTelegramMessageSpec(spec).markdown, /^<footer>/);
+  assert.equal(f.writes[0]!.options?.disable_notification, true);
 });
 
-test("rate limit recovery is detected after a reset time change is first reported as exhausted", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "codex-bridge-rate-limit-delayed-reset-test-"));
-  const databasePath = join(directory, "bridge.sqlite");
-  const store = new BridgeStore(databasePath);
-  const sends: Array<{ chatId: string; text: string; options?: BridgeMessageOptions }> = [];
-  const service = new BridgeService(
-    testConfig(databasePath),
-    store,
-    {} as unknown as CodexAppServerClient
-  );
-  const transport: BridgeMessageTransport = {
-    name: "test",
-    canHandle: () => true,
-    sendMessage: async (chatId, text, options) => {
-      sends.push({ chatId, text, options });
-      return { message_id: String(sends.length) };
-    },
-    editMessageText: async () => true,
-    deleteMessage: async () => true,
-    clearMessageActions: async () => true,
-    sendTyping: async () => undefined
-  };
-  service.registerMessageTransport(transport);
-
-  try {
-    const session = await store.upsertDiscoveredSession({
-      telegramChatId: "slack:T123:CROOT:111.222",
-      codexThreadId: "thread-current",
-      pathKey: directory,
-      currentCwd: directory,
-      displayName: "current",
-      latestActivityAt: Date.now()
-    });
-    const testService = service as unknown as {
-      notificationSessionContext: TestNotificationSessionContext;
-      handleAppServerNotification(notification: unknown): Promise<void>;
-    };
-    testService.notificationSessionContext.remember(session);
-
-    const sendRateLimitUpdate = async (leftPercent: number, resetsAt: number) => {
-      await testService.handleAppServerNotification({
-        method: "account/rateLimits/updated",
-        params: {
-          rateLimits: {
-            limitId: "codex",
-            primary: {
-              leftPercent,
-              resetsAt,
-              windowDurationMins: 10080
-            },
-            secondary: null
-          }
-        }
-      });
-    };
-
-    await sendRateLimitUpdate(0, 1784515470000);
-    await sendRateLimitUpdate(0, 1784520000000);
-    await sendRateLimitUpdate(100, 1784520000000);
-
-    const exhausted = sends.filter((send) => send.text.includes("limit exhausted"));
-    const resets = sends.filter((send) => send.text.includes("limit reset"));
-    assert.equal(exhausted.length, 1);
-    assert.equal(resets.length, 1);
-    assert.match(resets[0]?.text ?? "", /100% left/);
-  } finally {
-    store.close();
-    await rm(directory, { recursive: true, force: true });
-  }
+test("minute-level reset jitter and slot changes cannot create another group", async () => {
+  const f = fixture();
+  await f.update(status(window(20, resetA + 1_000))); await f.flush();
+  await f.update(status(null, window(20, resetA + 2_000))); await f.flush();
+  assert.equal(f.writes.length, 1);
+  await f.update(status(window(10, resetA + 3_000))); await f.flush();
+  assert.equal(f.writes.length, 2);
 });
 
-test("rate limit reset notification is sent when reset time changes with recovered percentage", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "codex-bridge-rate-limit-reset-notice-test-"));
-  const databasePath = join(directory, "bridge.sqlite");
-  const store = new BridgeStore(databasePath);
-  const sends: Array<{ chatId: string; text: string; options?: BridgeMessageOptions }> = [];
-  const service = new BridgeService(
-    testConfig(databasePath),
-    store,
-    {} as unknown as CodexAppServerClient
-  );
-  const transport: BridgeMessageTransport = {
-    name: "test",
-    canHandle: () => true,
-    sendMessage: async (chatId, text, options) => {
-      sends.push({ chatId, text, options });
-      return { message_id: String(sends.length) };
-    },
-    editMessageText: async () => true,
-    deleteMessage: async () => true,
-    clearMessageActions: async () => true,
-    sendTyping: async () => undefined
-  };
-  service.registerMessageTransport(transport);
-
-  try {
-    const session = await store.upsertDiscoveredSession({
-      telegramChatId: "slack:T123:CROOT:111.222",
-      codexThreadId: "thread-current",
-      pathKey: directory,
-      currentCwd: directory,
-      displayName: "current",
-      latestActivityAt: Date.now()
-    });
-    const testService = service as unknown as {
-      notificationSessionContext: TestNotificationSessionContext;
-      handleAppServerNotification(notification: unknown): Promise<void>;
-    };
-    testService.notificationSessionContext.remember(session);
-
-    const sendRateLimitUpdate = async (leftPercent: number, resetsAt: number) => {
-      await testService.handleAppServerNotification({
-        method: "account/rateLimits/updated",
-        params: {
-          rateLimits: {
-            limitId: "codex",
-            primary: {
-              leftPercent,
-              resetsAt,
-              windowDurationMins: 10080
-            },
-            secondary: null
-          }
-        }
-      });
-    };
-
-    await sendRateLimitUpdate(8, 1784515470000);
-    await sendRateLimitUpdate(100, 1784520000000);
-
-    const warnings = sends.filter((send) => send.text.includes("limit warning"));
-    const resets = sends.filter((send) => send.text.includes("limit reset"));
-    assert.equal(warnings.length, 1);
-    assert.equal(resets.length, 1);
-    assert.equal(resets[0]?.chatId, "slack:T123:CROOT:111.222");
-    assert.match(resets[0]?.text ?? "", /^Codex account · rate limit\n/);
-    assert.match(resets[0]?.text ?? "", /weekly limit reset/);
-    assert.match(resets[0]?.text ?? "", /100% left/);
-  } finally {
-    store.close();
-    await rm(directory, { recursive: true, force: true });
-  }
+test("recovery belongs to its own group and does not rearm already attempted thresholds", async () => {
+  const f = fixture();
+  await f.update(status(window(10))); await f.flush();
+  await f.update(status(window(100, resetB))); await f.flush();
+  assert.equal(f.writes.length, 1, "a different full window cannot establish recovery of A");
+  await f.update(status(window(100))); await f.flush();
+  assert.equal(f.writes.length, 2); assert.match(f.text(), /limit reset/);
+  for (const left of [10, 100]) { await f.update(status(window(left))); await f.flush(); }
+  assert.equal(f.writes.length, 2);
 });
 
-test("rate limit reset notification is sent when usage recovers from below full to full", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "codex-bridge-rate-limit-full-reset-test-"));
-  const databasePath = join(directory, "bridge.sqlite");
-  const store = new BridgeStore(databasePath);
-  const sends: Array<{ chatId: string; text: string; options?: BridgeMessageOptions }> = [];
-  const service = new BridgeService(
-    testConfig(databasePath),
-    store,
-    {} as unknown as CodexAppServerClient
-  );
-  const transport: BridgeMessageTransport = {
-    name: "test",
-    canHandle: () => true,
-    sendMessage: async (chatId, text, options) => {
-      sends.push({ chatId, text, options });
-      return { message_id: String(sends.length) };
-    },
-    editMessageText: async () => true,
-    deleteMessage: async () => true,
-    clearMessageActions: async () => true,
-    sendTyping: async () => undefined
-  };
-  service.registerMessageTransport(transport);
-
-  try {
-    const session = await store.upsertDiscoveredSession({
-      telegramChatId: "slack:T123:CROOT:111.222",
-      codexThreadId: "thread-current",
-      pathKey: directory,
-      currentCwd: directory,
-      displayName: "current",
-      latestActivityAt: Date.now()
-    });
-    const testService = service as unknown as {
-      notificationSessionContext: TestNotificationSessionContext;
-      handleAppServerNotification(notification: unknown): Promise<void>;
-    };
-    testService.notificationSessionContext.remember(session);
-
-    const sendRateLimitUpdate = async (leftPercent: number, resetsAt: number) => {
-      await testService.handleAppServerNotification({
-        method: "account/rateLimits/updated",
-        params: {
-          rateLimits: {
-            limitId: "codex",
-            primary: {
-              leftPercent,
-              resetsAt,
-              windowDurationMins: 300
-            },
-            secondary: null
-          }
-        }
-      });
-    };
-
-    await sendRateLimitUpdate(99, 1784515470000);
-    await sendRateLimitUpdate(100, 1784520000000);
-
-    const resets = sends.filter((send) => send.text.includes("limit reset"));
-    assert.equal(resets.length, 1);
-    assert.match(resets[0]?.text ?? "", /5h limit reset/);
-    assert.match(resets[0]?.text ?? "", /100% left/);
-  } finally {
-    store.close();
-    await rm(directory, { recursive: true, force: true });
-  }
+test("unreported intermediate warnings do not consume later notification thresholds", async () => {
+  const f = fixture();
+  await f.update(status(window(10)));
+  await f.update(status(window(20))); await f.flush();
+  assert.equal(f.writes.length, 1); assert.match(f.text(), /20% left/);
+  await f.update(status(window(10))); await f.flush();
+  assert.equal(f.writes.length, 2); assert.match(renderLegacyMessage(f.writes[1]!.spec), /10% left/);
 });
 
-test("rate limit reset notification is not repeated for reset times in the same displayed minute", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "codex-bridge-rate-limit-minute-dedupe-test-"));
-  const databasePath = join(directory, "bridge.sqlite");
-  const store = new BridgeStore(databasePath);
-  const sends: Array<{ chatId: string; text: string; options?: BridgeMessageOptions }> = [];
-  const service = new BridgeService(
-    testConfig(databasePath),
-    store,
-    {} as unknown as CodexAppServerClient
-  );
-  const transport: BridgeMessageTransport = {
-    name: "test",
-    canHandle: () => true,
-    sendMessage: async (chatId, text, options) => {
-      sends.push({ chatId, text, options });
-      return { message_id: String(sends.length) };
-    },
-    editMessageText: async () => true,
-    deleteMessage: async () => true,
-    clearMessageActions: async () => true,
-    sendTyping: async () => undefined
-  };
-  service.registerMessageTransport(transport);
-
-  try {
-    const session = await store.upsertDiscoveredSession({
-      telegramChatId: "slack:T123:CROOT:111.222",
-      codexThreadId: "thread-current",
-      pathKey: directory,
-      currentCwd: directory,
-      displayName: "current",
-      latestActivityAt: Date.now()
-    });
-    const testService = service as unknown as {
-      notificationSessionContext: TestNotificationSessionContext;
-      handleAppServerNotification(notification: unknown): Promise<void>;
-    };
-    testService.notificationSessionContext.remember(session);
-
-    const sendRateLimitUpdate = async (leftPercent: number, resetsAt: number) => {
-      await testService.handleAppServerNotification({
-        method: "account/rateLimits/updated",
-        params: {
-          rateLimits: {
-            limitId: "codex",
-            primary: {
-              leftPercent,
-              resetsAt,
-              windowDurationMins: 300
-            },
-            secondary: null
-          }
-        }
-      });
-    };
-
-    await sendRateLimitUpdate(99, 1784515471000);
-    await sendRateLimitUpdate(100, 1784520000000);
-    await sendRateLimitUpdate(99, 1784520001000);
-    await sendRateLimitUpdate(100, 1784520059000);
-
-    const resets = sends.filter((send) => send.text.includes("limit reset"));
-    assert.equal(resets.length, 1);
-    assert.match(resets[0]?.text ?? "", /100% left/);
-  } finally {
-    store.close();
-    await rm(directory, { recursive: true, force: true });
-  }
+test("exhaustion is immediate, deduplicated and does not wait for Actions", async () => {
+  const f = fixture();
+  await f.update(status(window(10)));
+  await f.update(status(window(0)));
+  assert.equal(f.writes.length, 1); assert.equal(f.boundaries(), 1);
+  assert.match(f.text(), /5h: limit exhausted\. 0% left/);
+  await f.update(status(window(0))); await f.flush();
+  assert.equal(f.writes.length, 1);
 });
 
-test("rate limit reset notification is not sent when reset time changes without recovered percentage", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "codex-bridge-rate-limit-reset-correction-test-"));
-  const databasePath = join(directory, "bridge.sqlite");
-  const store = new BridgeStore(databasePath);
-  const sends: Array<{ chatId: string; text: string; options?: BridgeMessageOptions }> = [];
-  const service = new BridgeService(
-    testConfig(databasePath),
-    store,
-    {} as unknown as CodexAppServerClient
-  );
-  const transport: BridgeMessageTransport = {
-    name: "test",
-    canHandle: () => true,
-    sendMessage: async (chatId, text, options) => {
-      sends.push({ chatId, text, options });
-      return { message_id: String(sends.length) };
-    },
-    editMessageText: async () => true,
-    deleteMessage: async () => true,
-    clearMessageActions: async () => true,
-    sendTyping: async () => undefined
+test("a source is rechecked before immediate exhaustion delivery", async () => {
+  const f = fixture();
+  f.setBeforeSend(async () => { f.sessions.set(session.id, { ...session, telegramChatId: "other-chat" }); });
+  await f.update(status(window(0)));
+  assert.deepEqual(f.writes, []);
+});
+
+test("cancellation retains the pending snapshot and a changed waiting snapshot is deferred", async () => {
+  const f = fixture(), controller = new AbortController();
+  await f.update(status(window(20)));
+  assert.equal(await f.flush(session, async () => false), false);
+  controller.abort(); assert.equal(await f.flush(session, async () => true, controller.signal), false);
+  f.setBeforeSend(async () => { await f.update(status(window(10))); });
+  assert.equal(await f.flush(), false); assert.equal(f.writes.length, 0);
+  f.setBeforeSend(async () => {}); await f.flush();
+  assert.equal(f.writes.length, 1); assert.match(f.text(), /10% left/);
+});
+
+test("concurrent flushes and repeated upstream snapshots cannot duplicate a send", async () => {
+  const f = fixture();
+  await f.update(status(window(20)));
+  await Promise.all([f.flush(), f.flush(), f.flush()]);
+  await f.update(status(window(20))); await f.flush();
+  assert.equal(f.writes.length, 1);
+});
+
+test("unknown sends consume their attempt and runtime cleanup cancels pending writes", async () => {
+  const f = fixture();
+  await f.update(status(window(20))); f.failSend(); await f.flush();
+  f.setBeforeSend(async () => assert.fail("ambiguous sends must not be replayed"));
+  await f.update(status(window(20))); await f.flush();
+  const g = fixture();
+  await g.update(status(window(20)));
+  g.setBeforeSend(async () => { g.notifier.clearSessionRoutes(); });
+  assert.equal(await g.flush(), false); assert.equal(g.writes.length, 0);
+});
+
+test("quota bucket IDs and duration distinguish independent limits with the same reset time", async () => {
+  const f = fixture();
+  await f.update(status(window(20))); await f.flush();
+  await f.update({ ...status(window(20)), limitId: "other" }); await f.flush();
+  await f.update(status(window(20, resetA, 10080))); await f.flush();
+  assert.equal(f.writes.length, 3);
+});
+
+test("model buckets retain matching targets and recent sessions expire", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: 100_000 });
+  const f = fixture(), other = { ...session, id: "other", codexThreadId: "other-thread", telegramChatId: "other-chat" };
+  f.sessions.set(other.id, other); f.models.set(session.id, "special");
+  const value = status(window(49));
+  value.byLimitId.special = { limitId: "special", limitName: "special", planType: null,
+    primary: null, secondary: window(89, resetB, 10080) };
+  await f.update(value, ["thread", "other-thread"]); await f.flush(); await f.flush(other);
+  assert.equal(f.writes.length, 2);
+  assert.match(renderLegacyMessage(f.writes[0]!.spec), /special weekly: 89%/);
+  assert.doesNotMatch(renderLegacyMessage(f.writes[0]!.spec), /5h/);
+  assert.match(renderLegacyMessage(f.writes[1]!.spec), /5h: 49%/);
+  t.mock.timers.tick(60_001);
+  await f.update(status(window(0)), []);
+  assert.equal(f.writes.length, 2);
+});
+
+test("known chats without an active or recent session do not get quota notices", async () => {
+  const f = fixture();
+  await f.update(status(window(0)), []); await f.flush();
+  assert.deepEqual(f.writes, []);
+});
+
+test("Bridge sends merged quota activity before Actions and keeps unrelated turns quiet", async t => {
+  const { BridgeService } = await import("../src/bridge/service.js");
+  const { BridgeStore } = await import("../src/store/index.js");
+  const { testConfig } = await import("./bridge-test-config.js");
+  const store = new BridgeStore(":memory:");
+  const bridge = new BridgeService(testConfig(":memory:"), store, { listQueuedSubmissions: async () => [] } as never);
+  t.after(async () => { await bridge.shutdown(); store.close(); });
+  const bound = await store.upsertDiscoveredSession({ telegramChatId: "chat", codexThreadId: "thread", pathKey: "/project" });
+  await store.setActiveSession("chat", bound.id); store.claimSession(bound.id, "chat");
+  const writes: MessageSpec[] = [];
+  bridge.registerMessageTransport({ name: "fixture", canHandle: () => true,
+    sendMessageSpec: async (_source, spec, options) => {
+      if (await options?.canSend?.() === false) return null;
+      writes.push(spec); return { message_id: String(writes.length) };
+    }, sendMessage: async () => assert.fail("structured"), editMessageText: async () => true,
+    deleteMessage: async () => true, clearMessageActions: async () => true, sendTyping: async () => {} });
+  const internal = bridge as unknown as {
+    handleAppServerNotification(event: { method: string; params: unknown }): Promise<void>;
+    goShortcutService: { drain(): Promise<void> };
   };
-  service.registerMessageTransport(transport);
-
-  try {
-    const session = await store.upsertDiscoveredSession({
-      telegramChatId: "slack:T123:CROOT:111.222",
-      codexThreadId: "thread-current",
-      pathKey: directory,
-      currentCwd: directory,
-      displayName: "current",
-      latestActivityAt: Date.now()
-    });
-    const testService = service as unknown as {
-      notificationSessionContext: TestNotificationSessionContext;
-      handleAppServerNotification(notification: unknown): Promise<void>;
-    };
-    testService.notificationSessionContext.remember(session);
-
-    const sendRateLimitUpdate = async (leftPercent: number, resetsAt: number) => {
-      await testService.handleAppServerNotification({
-        method: "account/rateLimits/updated",
-        params: {
-          rateLimits: {
-            limitId: "codex",
-            primary: {
-              leftPercent,
-              resetsAt,
-              windowDurationMins: 10080
-            },
-            secondary: null
-          }
-        }
-      });
-    };
-
-    await sendRateLimitUpdate(87, 1784515470000);
-    await sendRateLimitUpdate(88, 1784520000000);
-
-    const resets = sends.filter((send) => send.text.includes("limit reset"));
-    assert.equal(resets.length, 0);
-  } finally {
-    store.close();
-    await rm(directory, { recursive: true, force: true });
+  for (const turn of ["one", "two"]) {
+    await internal.handleAppServerNotification({ method: "turn/started", params: { threadId: "thread", turn: { id: turn, status: "inProgress" } } });
+    await internal.handleAppServerNotification({ method: "account/rateLimits/updated", params: {
+      rateLimits: status(window(10), window(89, resetB, 10080)) } });
+    assert.equal(writes.filter(w => w.title.startsWith("Rate limit")).length, turn === "one" ? 0 : 1);
+    await internal.handleAppServerNotification({ method: "item/completed", params: { threadId: "thread", turnId: turn,
+      item: { id: `reply-${turn}`, type: "agentMessage", text: "Done", phase: "final_answer" } } });
+    await internal.handleAppServerNotification({ method: "turn/completed", params: { threadId: "thread", turn: { id: turn, status: "completed" } } });
+    await internal.goShortcutService.drain();
   }
+  assert.deepEqual(writes.filter(w => w.kind === "actions" || w.title.startsWith("Rate limit"))
+    .map(w => w.title.split(" · ")[0]), ["Rate limit", "Actions", "Actions"]);
 });

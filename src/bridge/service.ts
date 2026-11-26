@@ -424,6 +424,7 @@ export class BridgeService {
       lastAssistantMessageByThread: state.lastAssistantTelegramByThread,
       beforeActions: async (session, sourceId, canSend, signal) => {
         await this.mcpStatusNotifier.deliverBeforeActions(session, sourceId, canSend, signal);
+        await this.rateLimitNotifier.deliverBeforeActions(session, sourceId, canSend, signal);
         await this.versionUpdateNotifier.deliverBeforeActions(session, sourceId, canSend);
       },
       getSessionDirectory: (session) => this.getSessionDirectory(session)
@@ -473,7 +474,8 @@ export class BridgeService {
       isSameRateLimitBucket,
       formatRateLimitWindowLabel,
       formatRateLimitWindow,
-      sendLongSpec: (chatId, messageSpec, options) => this.messageOperations.sendLongSpec(chatId, messageSpec, options)
+      getSessionDirectory: (session) => this.getSessionDirectory(session),
+      sendMessageSpec: (chatId, messageSpec, options) => this.messageOperations.sendMessageSpec(chatId, messageSpec, options)
     });
     this.notificationSessionContext = new NotificationSessionContext({
       router: this.notificationSessionRouter,

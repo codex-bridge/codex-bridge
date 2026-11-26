@@ -1,10 +1,6 @@
 import type { AppServerRateLimitWindow } from "../../codex/client.js";
 
-export type RateLimitThresholdState = {
-  threshold: number | null;
-  resetsAt: number | null;
-  leftPercent: number | null;
-};
+export type RateLimitObservation = { leftPercent: number };
 
 export function getRateLimitLeftPercent(window: AppServerRateLimitWindow | null): number | null {
   if (!window) {
@@ -19,8 +15,10 @@ export function getRateLimitLeftPercent(window: AppServerRateLimitWindow | null)
   return null;
 }
 
-export function getRateLimitThreshold(leftPercent: number): number | null {
-  const thresholds = [0, 1, 2, 3, 5, 10, 20, 30, 40, 50, 60, 70, 80, 90];
+export function getRateLimitThreshold(leftPercent: number, windowDurationMins: number | null): number | null {
+  const thresholds = windowDurationMins === 300
+    ? [0, 5, 10, 20, 50]
+    : [0, 1, 2, 3, 5, 10, 20, 30, 40, 50, 60, 70, 80, 90];
   for (const threshold of thresholds) {
     if (leftPercent <= threshold) {
       return threshold;
@@ -37,10 +35,10 @@ export function getRateLimitWindowKey(window: AppServerRateLimitWindow): number 
 }
 
 export function isRateLimitResetDetected(
-  previousState: RateLimitThresholdState | null,
+  previousState: RateLimitObservation | null,
   leftPercent: number
 ): boolean {
-  if (!previousState || previousState.leftPercent === null) {
+  if (!previousState) {
     return false;
   }
   return previousState.leftPercent < 100 && leftPercent >= 100;
