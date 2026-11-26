@@ -5,6 +5,7 @@ import { TelegramDeliveryBudget, setTelegramBudget } from "../src/telegram/deliv
 import { TelegramMessageTransport } from "../src/telegram/transport.js";
 import { createActivityMessage, createMessage } from "../src/bridge/messages/factory.js";
 import { renderLegacyMessage } from "../src/bridge/messages/legacy-adapter.js";
+import { renderTelegramMessageSpec } from "../src/telegram/message-renderer.js";
 import type { BridgeMessageOptions } from "../src/bridge/transport.js";
 import type { MessageSpec } from "../src/bridge/messages/types.js";
 import type { Bot } from "grammy";
@@ -54,6 +55,10 @@ test("twenty congested activity records become one card plus one edit before the
   const merged = f.writes[1]!.spec;
   assert.equal(merged.title, "Activity · /project"); assert.equal(merged.presentation, "activity");
   const text = renderLegacyMessage(merged);
+  assert.match(text, /^Activity · \/project\n\nRun:\nrecord 0\n\nCalled:\nrecord 1/);
+  const rendered = renderTelegramMessageSpec(merged);
+  assert.match(rendered.markdown, /^<footer>Activity · \/project<br><br>Run:<br>record 0<br><br>Called:/);
+  assert.equal(rendered.html, text, "HTML fallback retains the same group spacing");
   let position = -1;
   for (let i = 0; i < 20; i++) { const next = text.indexOf(`record ${i}`, position + 1); assert.ok(next > position); position = next; }
 });
@@ -78,7 +83,7 @@ test("updates target their own logical entry without adding or summing different
   assert.equal(f.writes.length, 1);
   await f.send(reply());
   const text = renderLegacyMessage(f.writes[1]!.spec);
-  assert.match(text, /Run ×4 · Succeeded ×4/); assert.match(text, /Compact completed\nElapsed 42s/);
+  assert.match(text, /Run ×4 · Succeeded ×4/); assert.match(text, /Compact completed:\nElapsed 42s/);
   assert.doesNotMatch(text, /Run ×2|Run ×6|Run ×7/);
 });
 
@@ -97,7 +102,7 @@ test("late edits still update the original card after a reply has closed it", as
   await f.send(activity("Run")); const compact = await f.send(activity("Compact started"));
   await f.send(reply()); f.busy(false);
   await f.edit(compact!.message_id, activity("Compact completed", "Elapsed 1m 42s"));
-  assert.equal(f.writes.at(-1)!.id, "1"); assert.match(renderLegacyMessage(f.writes.at(-1)!.spec), /Run\nRun/);
+  assert.equal(f.writes.at(-1)!.id, "1"); assert.match(renderLegacyMessage(f.writes.at(-1)!.spec), /Run:\nRun/);
   assert.match(renderLegacyMessage(f.writes.at(-1)!.spec), /Elapsed 1m 42s/);
 });
 
