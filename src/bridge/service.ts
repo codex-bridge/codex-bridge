@@ -5,6 +5,7 @@ import { IncomingPayloadService, type IncomingAttachment } from "./input/payload
 import { QueuedSubmissionService } from "./input/queued-submission.js";
 import { IncomingPreflightService } from "./input/preflight.js";
 import { IncomingTurnService } from "./input/turn.js";
+import { FileDeliveryService } from "./files/service.js";
 import { GoalCommandService } from "./goals/commands.js";
 import { GoalService } from "./goals/service.js";
 import { DecisionDeliveryService } from "./decisions/delivery.js";
@@ -165,6 +166,7 @@ export class BridgeService {
   private readonly typingIntervalMs = 4_000;
   private readonly typingService: TypingService;
   private readonly bridgeRuntimeState = new BridgeRuntimeState();
+  readonly fileDelivery: FileDeliveryService;
   private readonly statusRuntimeState = new StatusRuntimeState();
   private readonly tokenUsageTracker = new TokenUsageTracker();
   private readonly notificationSessionRouter: NotificationSessionRouter;
@@ -390,6 +392,7 @@ export class BridgeService {
         return activeSession ? `Codex · ${this.sessionPresentationService.getSessionTitle(activeSession)}` : "Codex";
       }
     });
+    this.fileDelivery = new FileDeliveryService(store, source => this.messageSender.requireTransport(source));
     this.assistantReplies = new AssistantReplyService((id) => this.store.getSessionLease(id)?.version);
     this.messageOperations = new BridgeMessageOperations({
       createAssistantReplyActions: (session, message) => this.assistantReplies.createActions(session, message),
@@ -553,7 +556,10 @@ export class BridgeService {
       scheduleGoShortcut: (session, context) => { void this.goShortcutService.schedule(session, context); },
       cancelGoShortcut: (threadId) => this.goShortcutService.cancel(threadId),
       rememberRateLimitSession: (threadId, sessionId) => this.rateLimitNotifier.rememberSession(threadId, sessionId),
-      onTurnSettled: (session, event) => this.webAttention?.turnSettled(session, event)
+      onTurnSettled: (session, event) => {
+        this.fileDelivery.turnSettled(event.threadId, event.turnId);
+        this.webAttention?.turnSettled(session, event);
+      }
     });
     this.notificationRecoveryService = new NotificationRecoveryService({
       errorSeenByThread: state.errorSeenByThread,
@@ -683,6 +689,7 @@ export class BridgeService {
       renderSessionMenu: (chatId, page, options) => this.renderSessionMenu(chatId, page, options)
     });
     this.incomingTurnService = new IncomingTurnService({
+      fileDelivery: this.fileDelivery,
       deliverPendingNotices: (session, sourceId, assertCurrent) => this.notificationNoticeService.flushPending(session, sourceId, assertCurrent),
       preserveTurnLease: (id, change) => this.assistantReplies.preserveForTurnTransition(id, change),
       store,
@@ -1114,6 +1121,7 @@ export class BridgeService {
   }
 
   async shutdown(): Promise<void> {
+    this.fileDelivery.close();
     this.goShortcutService.cancelAll();
     this.versionUpdateNotifier.stop();
     await this.messageSender.stopTransports();

@@ -18,6 +18,8 @@ import { KeyedQueue } from "../shared/keyed-queue.js";
 import type { InteractionContext } from "../bridge/interactions/types.js";
 import { performance } from "node:perf_hooks";
 import { timeSlackApi, timeSlackDelivery, type SlackDeliveryOperation } from "./delivery-timing.js";
+import { sendSlackFile } from "./file-delivery.js";
+import type { OutgoingFile, SentFile } from "../bridge/files/types.js";
 
 type SlackChatRef = {
   channelId: string;
@@ -98,6 +100,13 @@ export class SlackMessageTransport implements BridgeMessageTransport {
 
   canHandle(chatId: string): boolean {
     return messageTransportPlatform(chatId) === "slack";
+  }
+
+  async sendFile(chatId: string, file: OutgoingFile, options?: BridgeMessageOptions): Promise<SentFile | null> {
+    return this.inConversation(chatId, "send_file", sourceId => sendSlackFile(this.client, sourceId, file, {
+      target: () => this.target(sourceId), canSend: options?.canSend,
+      recover: target => this.continuations?.recover(sourceId, target, file.sessionId) ?? Promise.resolve(null)
+    }));
   }
 
   async sendMessageSpec(

@@ -3,7 +3,7 @@ import { setTelegramBudget, telegramBudgetFor, type TelegramDeliveryBudget, type
 import { telegramDeliveryContext, TelegramDeliveryCancelled } from "./api-scheduler.js";
 
 export type TelegramApiOptions = { budget?: TelegramDeliveryBudget };
-const budgetedMethods = new Set(["sendRichMessage", "sendMessage", "editMessageText", "editMessageReplyMarkup", "deleteMessage", "sendChatAction"]);
+const budgetedMethods = new Set(["sendRichMessage", "sendMessage", "sendDocument", "editMessageText", "editMessageReplyMarkup", "deleteMessage", "sendChatAction"]);
 
 /** Long polling keeps its own timeout. Writes never retry an unknown outcome. */
 export function configureTelegramApi(bot: Bot, timeoutMs = 10_000, options: TelegramApiOptions = {}): void {
@@ -42,7 +42,8 @@ export function configureTelegramApi(bot: Bot, timeoutMs = 10_000, options: Tele
       }
       if (controller.signal.aborted || await delivery?.canSend?.() === false) throw new TelegramDeliveryCancelled();
       // Waiting for quota is not a network timeout.
-      timer = setTimeout(() => controller.abort(new Error("Telegram API request timed out; outcome may be unknown.")), timeoutMs);
+      timer = setTimeout(() => controller.abort(new Error("Telegram API request timed out; outcome may be unknown.")),
+        method === "sendDocument" ? Math.max(timeoutMs, 120_000) : timeoutMs);
       timer.unref();
       if (record) budget.markStarted(record);
       const response = await previous(method, payload, controller.signal as unknown as typeof signal);

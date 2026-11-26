@@ -1,6 +1,6 @@
 {
   "version": "0.172.0",
-  "generatedAt": "2026-11-25",
+  "generatedAt": "2026-11-26",
   "includesExperimental": true,
   "schemaMethods": {
     "request": [
@@ -534,6 +534,7 @@
       "src/codex/notification-events.ts"
     ],
     "error": [
+      "src/bridge/files/server.ts",
       "src/bridge/goals/service.ts",
       "src/bridge/input/payload.ts",
       "src/bridge/input/preflight.ts",
@@ -562,6 +563,7 @@
       "src/codex/extractors/progress.ts",
       "src/codex/notification-events.ts",
       "src/logging/logger.ts",
+      "src/slack/file-delivery.ts",
       "src/telegram/attachments.ts",
       "src/web/bridge-api.ts",
       "src/web/server.ts"

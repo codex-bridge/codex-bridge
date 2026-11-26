@@ -12,6 +12,9 @@ import { WebServer } from "./web/server.js";
 import { cleanupWebAttachments } from "./web/attachments.js";
 import { cleanupTelegramAttachments } from "./telegram/attachments.js";
 import { telegramBudgetFor } from "./telegram/delivery-budget.js";
+import { AgentFileServer } from "./bridge/files/server.js";
+import { fileURLToPath } from "node:url";
+import { fileDeliveryCommand } from "./bridge/files/invocation.js";
 
 async function main(): Promise<void> {
   const config = loadConfig();
@@ -36,6 +39,12 @@ async function main(): Promise<void> {
   const web = config.web ? new WebServer({ ...config.web,
     telegramDeliveryHistory: bot ? chatId => telegramBudgetFor(bot).snapshot(chatId) : undefined
   }, service.createWebApi()) : null;
+  const agentFiles = bot || slack ? new AgentFileServer(service.fileDelivery) : null;
+  if (agentFiles) {
+    const endpoint = await agentFiles.start();
+    service.fileDelivery.configure(endpoint, fileDeliveryCommand(fileURLToPath(new URL("../scripts/send-file.mjs", import.meta.url))));
+    logger.info("app.agent_files.ready");
+  }
   let slackAttachmentCleanupTimer: NodeJS.Timeout | null = null;
   let webAttachmentCleanupTimer: NodeJS.Timeout | null = null;
   let telegramPolling: TelegramPolling | null = null;
@@ -96,6 +105,7 @@ async function main(): Promise<void> {
     }
     await telegramPolling?.stop();
     await web?.stop();
+    await agentFiles?.stop();
     await slack?.stop();
     await service.shutdown();
     await codexClient.close();

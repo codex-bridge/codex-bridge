@@ -18,6 +18,8 @@ Codex Bridge 于 2026 年 3 月开始开发，在首次公开发布前经历了�
 - 从局域网浏览器、Telegram 或 Slack 继续已有 Codex Session。
 - 切换项目和 Session 时，不中断已经运行的任务。
 - 显示回复、工作流活动、审批、问题、MCP 输入请求和受支持的附件。
+- 可让 Codex 将本地文件发回当前 Telegram 聊天/Topic 或 Slack thread；参见
+  [文件发送说明](docs/file-delivery.md)。
 - 协调 Session 所有权，避免多个客户端同时暗中操作同一个 Session。
 - 使用本地 SQLite 保存 Bridge 路由状态和消息元数据。
 

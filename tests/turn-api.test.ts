@@ -34,6 +34,27 @@ function turnFixture(overrides: Partial<TurnApiDependencies> = {}) {
   return { api, calls };
 }
 
+test("per-turn application context reaches an existing thread without replacing human input or global settings", async () => {
+  let request: Record<string, unknown> = {};
+  const f = turnFixture({ request: async (_method, params) => { request = params as Record<string, unknown>; return { turn: { id: "turn" } }; } });
+  await f.api.sendTurn("existing", "Send the file", "/project", { additionalContext: {
+    "bridge.file-delivery": { kind: "application", value: "Use the local file command." }
+  } });
+  assert.deepEqual(request.input, [{ type: "text", text: "Send the file" }]);
+  assert.deepEqual(request.additionalContext, { "bridge.file-delivery": { kind: "application", value: "Use the local file command." } });
+  assert.equal(request.threadId, "existing"); assert.equal(request.approvalPolicy, "auto-review");
+});
+
+test("steering carries application context separately from user message text", async () => {
+  let request: Record<string, unknown> = {};
+  const f = turnFixture({ requestKnownMethod: async (_method, params) => { request = params as Record<string, unknown>; return { turnId: "turn" }; } });
+  const context = { "bridge.file-delivery": { kind: "application" as const, value: "Current file command." } };
+  await f.api.steerTurn("existing", "turn", "Send it here", undefined, undefined, undefined, context);
+  assert.deepEqual(request.input, [{ type: "text", text: "Send it here" }]);
+  assert.deepEqual(request.additionalContext, context);
+  assert.equal(request.expectedTurnId, "turn");
+});
+
 test("the same session rereads latest model and effective config at each new turn without changing its identity", async () => {
   let current = { ...snapshot }, reads = 0;
   const params: Array<Record<string, unknown>> = [];

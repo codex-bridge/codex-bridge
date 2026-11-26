@@ -835,9 +835,10 @@ export class CodexAppServerClient {
     text: string,
     inputParts?: CodexTurnInputPart[],
     assertCurrent?: () => void,
-    timeoutMs?: number
+    timeoutMs?: number,
+    additionalContext?: SendTurnOptions["additionalContext"]
   ): Promise<{ turnId: string | null }> {
-    return this.getTurnApi().steerTurn(threadId, turnId, text, inputParts, assertCurrent, timeoutMs);
+    return this.getTurnApi().steerTurn(threadId, turnId, text, inputParts, assertCurrent, timeoutMs, additionalContext);
   }
 
   async listThreadsForCwd(cwd?: string, options?: Omit<ThreadListOptions, "archived">): Promise<

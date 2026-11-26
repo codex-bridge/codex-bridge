@@ -175,6 +175,14 @@ Downloads never log token-bearing Telegram file URLs. Normal session ownership a
 Codex input/queue rules apply; changing the selection during a download cancels
 that delivery rather than sending the file into another session.
 
+## Files from Codex
+
+Ask Codex to send a generated file back to this chat or Topic. Bridge supplies
+the local command and fixes the destination to the current turn. Files are sent
+as documents without conversion, up to 50 MB each. This is independent of the
+image/audio input restrictions above. No additional Telegram scope is required.
+See [file delivery](file-delivery.md) for permissions and delivery outcomes.
+
 ## Workflow summaries
 
 Telegram shows Called, Edited and other visible workflow phases once they end,

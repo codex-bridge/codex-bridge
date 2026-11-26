@@ -1,4 +1,5 @@
-import { GrammyError, type Bot, type InlineKeyboard } from "grammy";
+import { GrammyError, InputFile, type Bot, type InlineKeyboard } from "grammy";
+import { FileSendRejected, type OutgoingFile, type SentFile } from "../bridge/files/types.js";
 import type { ActivityDeliveryContext, BridgeMessageOptions, BridgeMessageTransport, BridgeSentMessage } from "../bridge/transport.js";
 import { renderLegacyMessage } from "../bridge/messages/legacy-adapter.js";
 import type { MessageSpec } from "../bridge/messages/types.js";
@@ -36,6 +37,22 @@ export class TelegramMessageTransport implements BridgeMessageTransport {
   stop(): Promise<void> { return this.activity.stop(); }
 
   canHandle(sourceId: string): boolean { return parseTelegramAddress(sourceId) !== null; }
+
+  async sendFile(sourceId: string, file: OutgoingFile, options?: BridgeMessageOptions): Promise<SentFile | null> {
+    await this.activity.boundary(sourceId);
+    try {
+      return await this.write(sourceId, options, async target => {
+        const sent = await timeTelegramApi("sendDocument", () => this.bot.api.sendDocument(target.chatId,
+          new InputFile(file.data, file.name), { ...this.sendOptions(target, options), caption: file.caption }));
+        return { messageId: String(sent.message_id), fileId: sent.document.file_id };
+      }, { operation: "send_file", messageKind: "file", sessionId: file.sessionId });
+    } catch (error) {
+      if (error instanceof GrammyError && error.error_code < 500) {
+        throw new FileSendRejected(`Telegram rejected the file (error ${error.error_code}): ${error.description}`);
+      }
+      throw error;
+    }
+  }
 
   async sendMessageSpec(sourceId: string, spec: MessageSpec, options?: BridgeMessageOptions): Promise<BridgeSentMessage | null> {
     return this.activity.send(sourceId, spec, options);

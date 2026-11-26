@@ -20,6 +20,8 @@ commits before its first public release.
 - Switches projects and sessions without interrupting work already running.
 - Shows replies, workflow activity, approvals, questions, MCP input requests,
   and supported attachments.
+- Sends local files requested from Codex back to the current Telegram chat/Topic
+  or Slack thread. See [file delivery](docs/file-delivery.md).
 - Coordinates session ownership so clients do not silently drive the same
   session at once.
 - Stores Bridge routing state and message metadata in a local SQLite database.

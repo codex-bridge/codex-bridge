@@ -37,6 +37,10 @@ Under **OAuth & Permissions**, add these Bot Token Scopes:
 `files:read` is required for the supported image and audio attachment flow. Add
 `commands` only when you also create Slack slash commands.
 
+For Codex to send generated files back to this chat, also add `files:write` and
+reinstall the app. Without it, incoming attachments still work, but outgoing
+file delivery returns a permission error. See [file delivery](file-delivery.md).
+
 The current Bridge does not require `chat:write.public`: invite the app to each
 channel where it should operate. It also does not require App Home publishing
 or user-profile scopes.

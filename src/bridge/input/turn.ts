@@ -13,6 +13,8 @@ import type { SessionProviderMismatch } from "../sessions/provider-state.js";
 import type { IncomingTextInput } from "./preflight.js";
 import type { CodexTurnInputPart } from "../../codex/client.js";
 import type { CodexConfigSnapshot } from "../../codex/config-snapshot.js";
+import type { FileDeliveryService } from "../files/service.js";
+import type { FileDeliveryContext } from "../files/types.js";
 
 function formatConfigSyncError(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error);
@@ -32,6 +34,7 @@ function formatConfigSyncError(error: unknown): string {
 }
 
 export type IncomingTurnDependencies = {
+  fileDelivery?: FileDeliveryService;
   deliverPendingNotices?: (session: SessionRecord, sourceId: string, assertCurrent?: () => void) => Promise<void>;
   preserveTurnLease?: (sessionId: string, change: () => boolean) => boolean;
   store: BridgeStore;
@@ -153,6 +156,7 @@ export class IncomingTurnService {
         { ...routedSession, telegramChatId: input.telegramChatId }, options?.assertCurrent
       ) : null;
       let started = false;
+      let fileContext: FileDeliveryContext | undefined;
       try {
         if (!activeTurnId) {
           if (typeof this.deps.codexClient.readCodexConfigSnapshot === "function") {
@@ -200,10 +204,12 @@ export class IncomingTurnService {
         options?.assertCurrent();
         await this.deps.deliverPendingNotices?.(routedSession, input.telegramChatId, options?.assertCurrent);
         options?.assertCurrent();
+        fileContext = this.deps.fileDelivery?.prepare(routedSession, input.telegramChatId, activeTurnId);
+        const additionalContext = () => fileContext ? { "bridge.file-delivery": { value: fileContext.instruction, kind: "application" as const } } : undefined;
         try {
           if (activeTurnId) {
             turn = await this.deps.codexClient.steerTurn(routedSession.codexThreadId, activeTurnId, input.text,
-              input.inputParts, options?.assertCurrent, options?.rpcTimeoutMs);
+              input.inputParts, options?.assertCurrent, options?.rpcTimeoutMs, additionalContext());
             route = "steer";
           } else {
             turn = await this.deps.codexClient.sendTurn(
@@ -212,6 +218,7 @@ export class IncomingTurnService {
               this.deps.getSessionDirectory(routedSession),
               {
                 inputParts: input.inputParts,
+                additionalContext: additionalContext(),
                 configSnapshot,
                 assertCurrent: options?.assertCurrent,
                 timeoutMs: options?.rpcTimeoutMs
@@ -223,11 +230,13 @@ export class IncomingTurnService {
             await options?.beforeSend();
             options?.assertCurrent();
             this.deps.inFlightTurnIdByThread.delete(routedSession.codexThreadId);
+            fileContext?.revoke();
+            fileContext = this.deps.fileDelivery?.prepare(routedSession, input.telegramChatId);
             turn = await this.deps.codexClient.sendTurn(
               routedSession.codexThreadId,
               input.text,
               this.deps.getSessionDirectory(routedSession),
-              { inputParts: input.inputParts, assertCurrent: options?.assertCurrent, timeoutMs: options?.rpcTimeoutMs }
+              { inputParts: input.inputParts, additionalContext: additionalContext(), assertCurrent: options?.assertCurrent, timeoutMs: options?.rpcTimeoutMs }
             );
             route = "steer-fallback-start";
           } else if (this.deps.isMissingRuntimeThreadError(error)) {
@@ -275,6 +284,7 @@ export class IncomingTurnService {
             bindingId: binding?.id ?? null,
             sourceId: input.telegramChatId
           });
+          fileContext?.bind(turn.turnId);
           const setOwnerTurn = () => this.deps.store.setSessionOwnerTurn(routedSession.id, input.telegramChatId, turn.turnId!);
           if (!(this.deps.preserveTurnLease ? this.deps.preserveTurnLease(routedSession.id, setOwnerTurn) : setOwnerTurn())) {
             logger.warn("bridge.session.owner_turn_not_recorded", {
@@ -301,6 +311,9 @@ export class IncomingTurnService {
           telegramMessageId: input.telegramMessageId
         });
         return { routed: true };
-      } finally { preparation?.finish(started); }
+      } finally {
+        if (!started && !activeTurnId) fileContext?.revoke();
+        preparation?.finish(started);
+      }
   }
 }

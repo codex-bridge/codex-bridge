@@ -1,5 +1,6 @@
 import type { MessageSpec } from "./messages/types.js";
 import type { ProgressPhaseKind } from "../shared/types.js";
+import type { OutgoingFile, SentFile } from "./files/types.js";
 
 /** Only separately authored, minimal notices may escape an unavailable thread. */
 export type UnavailableThreadNotice =
@@ -41,6 +42,7 @@ export interface BridgeMessageTransport {
   /** Cancellable background admission, before taking chronological/transport locks. */
   waitForBackgroundRefresh?(sourceId: string, sessionId: string, signal: AbortSignal): Promise<boolean>;
   canHandle(chatId: string): boolean;
+  sendFile?(chatId: string, file: OutgoingFile, options?: BridgeMessageOptions): Promise<SentFile | null>;
   sendMessageSpec?(
     chatId: string,
     messageSpec: MessageSpec,

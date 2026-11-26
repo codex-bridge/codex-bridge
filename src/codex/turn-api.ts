@@ -22,6 +22,7 @@ export type TurnApiDependencies = {
 };
 
 export type SendTurnOptions = {
+  additionalContext?: Record<string, { value: string; kind: "application" | "untrusted" }>;
   inputParts?: CodexTurnInputPart[];
   configSnapshot?: CodexConfigSnapshot;
   assertCurrent?: () => void;
@@ -61,6 +62,7 @@ export class CodexTurnApi {
       threadId,
       input,
       cwd,
+      ...(options?.additionalContext ? { additionalContext: options.additionalContext } : {}),
       ...buildTurnConfigParams(snapshot)
     } satisfies Record<string, unknown>;
     logger.info("codex.turn.start.request", {
@@ -68,6 +70,7 @@ export class CodexTurnApi {
       inputPartCount: input.length,
       params: {
         ...params,
+        ...(options?.additionalContext ? { additionalContext: Object.keys(options.additionalContext) } : {}),
         input: input.map((part) => part.type === "text"
           ? { type: part.type, textLength: part.text.length }
           : { type: part.type, path: part.path })
@@ -132,14 +135,15 @@ export class CodexTurnApi {
   }
 
   async steerTurn(threadId: string, turnId: string, text: string, inputParts?: CodexTurnInputPart[],
-    assertCurrent?: () => void, timeoutMs?: number): Promise<{ turnId: string | null }> {
+    assertCurrent?: () => void, timeoutMs?: number, additionalContext?: SendTurnOptions["additionalContext"]): Promise<{ turnId: string | null }> {
     await this.deps.connect();
     const input = inputParts?.length ? inputParts : [{ type: "text" as const, text }];
     logger.info("codex.turn.steer", { threadId, turnId, inputPartCount: input.length, text });
     const params = {
       threadId,
       expectedTurnId: turnId,
-      input
+      input,
+      ...(additionalContext ? { additionalContext } : {})
     } satisfies Record<string, unknown>;
     logger.info("codex.turn.steer.request", {
       threadId,
