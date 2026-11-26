@@ -13,6 +13,7 @@ import type { DecisionAction } from "../shared/types.js";
 import { serveWebAsset } from "./static.js";
 import { WEB_REQUEST_BODY_LIMIT_BYTES } from "./protocol-limits.js";
 import { DirectoryRegistrationError } from "../bridge/sessions/directory-registry.js";
+import type { TelegramDeliverySnapshot } from "../telegram/delivery-budget.js";
 import {
   isSupportedWebImage,
   WEB_ATTACHMENT_MAX_FILES,
@@ -197,7 +198,8 @@ export class WebServer {
   };
 
   constructor(private readonly options: { host: string; port: number; staticRoot?: string;
-    tls?: { certFile: string; keyFile: string } }, private readonly bridge?: WebBridgeApi) {
+    tls?: { certFile: string; keyFile: string };
+    telegramDeliveryHistory?: (chatId?: string) => TelegramDeliverySnapshot | null }, private readonly bridge?: WebBridgeApi) {
     this.server = options.tls
       ? createSecureServer({ cert: readFileSync(options.tls.certFile), key: readFileSync(options.tls.keyFile) }, this.handleRequest)
       : createServer(this.handleRequest);
@@ -313,6 +315,19 @@ export class WebServer {
       case "GET /api/web/health":
         json(response, 200, { status: "ok" });
         return;
+      case "GET /api/web/telegram/delivery": {
+        if (!request.socket.remoteAddress || request.socket.remoteAddress !== request.socket.localAddress) {
+          throw new HttpError(403, "Telegram delivery diagnostics are only available on the Bridge host.");
+        }
+        const chatId = url.searchParams.get("chatId") ?? undefined;
+        if ([...url.searchParams.keys()].some(key => key !== "chatId") || chatId !== undefined && !/^-?\d{1,24}$/.test(chatId)) {
+          throw new HttpError(400, "Expected an optional numeric chatId.");
+        }
+        const snapshot = this.options.telegramDeliveryHistory?.(chatId);
+        if (!snapshot) throw new HttpError(503, "Telegram delivery history is unavailable.");
+        json(response, 200, snapshot);
+        return;
+      }
       case "GET /api/web/connection":
         json(response, 200, { holderWindowId: this.leases.getHolderWindowId() });
         return;

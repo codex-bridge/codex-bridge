@@ -5,11 +5,13 @@ import { timeTelegramDelivery, timeTelegramRetryWait } from "./delivery-timing.j
 import type { DeliveryTimingInput } from "../shared/delivery-timing.js";
 import { KeyedQueue } from "../shared/keyed-queue.js";
 import { AsyncLocalStorage } from "node:async_hooks";
+import type { TelegramWriteMetadata } from "./delivery-budget.js";
 
 export class TelegramDeliveryCancelled extends Error {}
 export const telegramDeliveryContext = new AsyncLocalStorage<{
   canSend?: () => Promise<boolean>; signal?: AbortSignal; onRateDeferred?: () => void;
   started?: boolean;
+  metadata?: TelegramWriteMetadata;
 }>();
 
 /** All topics and immediate/background writes share the physical chat's queue.

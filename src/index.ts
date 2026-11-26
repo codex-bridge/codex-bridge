@@ -11,6 +11,7 @@ import { startTelegramPolling, type TelegramPolling } from "./telegram/polling.j
 import { WebServer } from "./web/server.js";
 import { cleanupWebAttachments } from "./web/attachments.js";
 import { cleanupTelegramAttachments } from "./telegram/attachments.js";
+import { telegramBudgetFor } from "./telegram/delivery-budget.js";
 
 async function main(): Promise<void> {
   const config = loadConfig();
@@ -32,7 +33,9 @@ async function main(): Promise<void> {
     service.registerMessageTransport(new TelegramMessageTransport(bot, (text) => service.formatTelegramHtml(text)));
   }
   const slack = config.slackEnabled ? buildSlackBot(config, service, store.slackContinuations) : null;
-  const web = config.web ? new WebServer(config.web, service.createWebApi()) : null;
+  const web = config.web ? new WebServer({ ...config.web,
+    telegramDeliveryHistory: bot ? chatId => telegramBudgetFor(bot).snapshot(chatId) : undefined
+  }, service.createWebApi()) : null;
   let slackAttachmentCleanupTimer: NodeJS.Timeout | null = null;
   let webAttachmentCleanupTimer: NodeJS.Timeout | null = null;
   let telegramPolling: TelegramPolling | null = null;

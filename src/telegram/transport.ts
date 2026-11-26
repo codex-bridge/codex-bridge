@@ -55,7 +55,7 @@ export class TelegramMessageTransport implements BridgeMessageTransport {
         logger.warn("telegram.rich_message_rejected", { operation: "send", chatId: sourceId, description: error.description });
         return this.sendHtmlFallback(target.chatId, spec, rendered.html, rendered.keyboard, sendOptions, options?.canSend);
       }
-    }, { operation: "send", messageKind: spec.kind });
+    }, { operation: "send", messageKind: spec.kind, sessionId: spec.session?.id ?? undefined });
   }
 
   async sendMessage(sourceId: string, text: string, options?: BridgeMessageOptions): Promise<BridgeSentMessage | null> {
@@ -107,7 +107,7 @@ export class TelegramMessageTransport implements BridgeMessageTransport {
         }
         return true;
       }
-    }, { operation: "edit", messageKind: spec.kind });
+    }, { operation: "edit", messageKind: spec.kind, sessionId: spec.session?.id ?? undefined });
   }
 
   async deleteMessage(sourceId: string, messageId: string): Promise<boolean> {
@@ -141,7 +141,7 @@ export class TelegramMessageTransport implements BridgeMessageTransport {
   }
 
   private async edit(sourceId: string, options: BridgeMessageOptions | undefined,
-    operation: (target: TelegramAddress) => Promise<boolean>, context: { operation: string; messageKind?: string }): Promise<boolean> {
+    operation: (target: TelegramAddress) => Promise<boolean>, context: { operation: string; messageKind?: string; sessionId?: string }): Promise<boolean> {
     return await this.write(sourceId, options, async target => {
       try { return await operation(target); }
       catch (error) {
@@ -153,14 +153,16 @@ export class TelegramMessageTransport implements BridgeMessageTransport {
 
   private write<T>(sourceId: string, options: BridgeMessageOptions | undefined,
     operation: (target: TelegramAddress) => Promise<T>,
-    context: { operation: string; messageKind?: string } = { operation: "write" }): Promise<T | null> {
+    context: { operation: string; messageKind?: string; sessionId?: string } = { operation: "write" }): Promise<T | null> {
     const target = parseTelegramAddress(sourceId);
     if (!target) throw new Error("Invalid Telegram source address.");
     return this.scheduler.run(target.chatId, async () => {
       // Queuing and server-directed backoff may outlive a revocable delivery lease.
       if (options?.deliverySignal?.aborted || await options?.canSend?.() === false) return null;
       try {
-        return await telegramDeliveryContext.run({ canSend: options?.canSend, signal: options?.deliverySignal, onRateDeferred: options?.onRateDeferred }, () => operation(target));
+        return await telegramDeliveryContext.run({ canSend: options?.canSend, signal: options?.deliverySignal, onRateDeferred: options?.onRateDeferred,
+          metadata: { sourceId, topicId: target.topicId, sessionId: context.sessionId, messageKind: context.messageKind, operation: context.operation }
+        }, () => operation(target));
       } catch (error) {
         if (error instanceof TelegramDeliveryCancelled || options?.deliverySignal?.aborted) return null;
         if (options?.onRateDeferred && error instanceof GrammyError && error.error_code === 429 &&

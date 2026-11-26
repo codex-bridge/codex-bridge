@@ -7,6 +7,24 @@ export const telegramRefreshPolicy = { typingEnabled: false, progressMode: "summ
 type Clock = { now: () => number; sleep: (ms: number, signal?: AbortSignal) => Promise<void> };
 type Limits = { botPerSecond: number; groupPerMinute: number; chatIntervalMs: number; backgroundIntervalMs: number };
 type Waiter = { chatId: string; sessionId: string; signal: AbortSignal; resolve: (ready: boolean) => void; abort: () => void };
+const ACTIVITY_SOFT_LIMIT = 12;
+
+export type TelegramWriteMetadata = {
+  method?: string; sourceId?: string; topicId?: number | null; sessionId?: string; messageKind?: string; operation?: string; messageId?: string;
+};
+export type TelegramWriteRecord = {
+  id: number; admittedAt: number; startedAt: number | null; finishedAt: number | null;
+  chatId: string; sourceId: string; topicId: number | null; sessionId: string | null; messageKind: string | null;
+  method: string; operation: string;
+  outcome: "admitted" | "sending" | "succeeded" | "rejected" | "cancelled" | "unknown";
+  errorCode: number | null; retryAfter: number | null; messageId: string | null;
+};
+export type TelegramDeliverySnapshot = {
+  now: number; windowMs: number; limits: Limits & { activitySoftLimit: number };
+  bot: { lastSecond: number; lastMinute: number; cooldownUntil: number };
+  chats: Array<{ chatId: string; lastMinute: number; waitMs: number; activityDelayMs: number }>;
+  records: TelegramWriteRecord[];
+};
 
 /** Runtime-only budgets shared by every transport using this Bot. Counts raw
  * write attempts, including rejected formats and retries, before network I/O.
@@ -14,8 +32,8 @@ type Waiter = { chatId: string; sessionId: string; signal: AbortSignal; resolve:
  * Edits conservatively use the same budget; these are ceilings, not promises.
  */
 export class TelegramDeliveryBudget {
-  private readonly botRequests: number[] = [];
-  private readonly chatRequests = new Map<string, number[]>();
+  private readonly records: TelegramWriteRecord[] = [];
+  private nextRecordId = 0;
   private readonly chatCooldown = new Map<string, number>();
   private botCooldown = 0;
   private readonly backgroundAt = new Map<string, number>();
@@ -28,29 +46,62 @@ export class TelegramDeliveryBudget {
     private readonly limits: Limits = { botPerSecond: 25, groupPerMinute: 18, chatIntervalMs: 1_000, backgroundIntervalMs: 1_000 }) {}
 
   /** Called at the raw API boundary, once per actual attempt. */
-  async acquire(chatId: string, signal?: AbortSignal): Promise<void> {
+  async acquire(chatId: string, signal?: AbortSignal, metadata?: TelegramWriteMetadata): Promise<TelegramWriteRecord> {
     while (true) {
       signal?.throwIfAborted();
-      if (this.tryAcquire(chatId)) return;
+      const record = this.tryAdmit(chatId, metadata);
+      if (record) return record;
       await this.clock.sleep(this.waitMs(chatId), signal);
     }
   }
 
   tryAcquire(chatId: string): boolean {
-    if (this.waitMs(chatId) > 0) return false;
+    return this.tryAdmit(chatId) !== null;
+  }
+
+  tryAdmit(chatId: string, metadata: TelegramWriteMetadata = {}): TelegramWriteRecord | null {
+    if (this.waitMs(chatId) > 0) return null;
     const now = this.clock.now();
-    this.botRequests.push(now);
-    const requests = this.chatRequests.get(chatId) ?? [];
-    requests.push(now); this.chatRequests.set(chatId, requests);
-    return true;
+    const record: TelegramWriteRecord = {
+      id: ++this.nextRecordId, admittedAt: now, startedAt: null, finishedAt: null,
+      chatId, sourceId: metadata.sourceId ?? chatId, topicId: metadata.topicId ?? null,
+      sessionId: metadata.sessionId ?? null, messageKind: metadata.messageKind ?? null,
+      method: metadata.method ?? "unclassified", operation: metadata.operation ?? "write",
+      outcome: "admitted", errorCode: null, retryAfter: null, messageId: metadata.messageId ?? null
+    };
+    this.records.push(record);
+    return record;
+  }
+
+  markStarted(record: TelegramWriteRecord): void {
+    record.startedAt = this.clock.now(); record.outcome = "sending";
+  }
+
+  finish(record: TelegramWriteRecord, outcome: TelegramWriteRecord["outcome"], errorCode: number | null = null,
+    retryAfter: number | null = null): void {
+    record.finishedAt = this.clock.now(); record.outcome = outcome; record.errorCode = errorCode; record.retryAfter = retryAfter;
+  }
+
+  snapshot(chatId?: string): TelegramDeliverySnapshot {
+    const now = this.clock.now();
+    this.prune(now);
+    const selected = this.records.filter(record => chatId === undefined || record.chatId === chatId);
+    const chats = chatId === undefined ? [...new Set(selected.map(record => record.chatId))] : [chatId];
+    return { now, windowMs: 60_000, limits: { ...this.limits, activitySoftLimit: ACTIVITY_SOFT_LIMIT },
+      bot: { lastSecond: this.records.filter(record => record.admittedAt > now - 1_000).length,
+        lastMinute: this.records.length, cooldownUntil: this.botCooldown },
+      chats: chats.map(id => ({ chatId: id, lastMinute: selected.filter(record => record.chatId === id).length,
+        waitMs: this.waitMs(id, now), activityDelayMs: this.activityDelay(id, now) })),
+      records: selected.map(record => ({ ...record })) };
   }
 
   /** Activity merges above twelve writes/minute; hard admission remains unchanged. */
-  activityDelay(chatId: string): number {
-    this.waitMs(chatId);
-    const requests = this.chatRequests.get(chatId) ?? [];
-    const until = chatId.startsWith("-") && requests.length >= 12 ? requests[requests.length - 12]! + 60_000 : 0;
-    return Math.max(0, until - this.clock.now(), this.botCooldown - this.clock.now());
+  activityDelay(chatId: string, now = this.clock.now()): number {
+    this.waitMs(chatId, now);
+    const requests = this.records.filter(record => record.chatId === chatId);
+    const until = chatId.startsWith("-") && requests.length >= ACTIVITY_SOFT_LIMIT
+      ? requests[requests.length - ACTIVITY_SOFT_LIMIT]!.admittedAt + 60_000 : 0;
+    return Math.max(0, until - now, this.botCooldown - now);
   }
 
   observeRateLimit(chatId: string, seconds: number): void {
@@ -81,17 +132,20 @@ export class TelegramDeliveryBudget {
     });
   }
 
-  private waitMs(chatId: string): number {
-    const now = this.clock.now();
-    while (this.botRequests.length && this.botRequests[0]! <= now - 1_000) this.botRequests.shift();
-    const requests = this.chatRequests.get(chatId) ?? [];
-    while (requests.length && requests[0]! <= now - 60_000) requests.shift();
-    if (requests.length === 0) this.chatRequests.delete(chatId);
+  private waitMs(chatId: string, now = this.clock.now()): number {
+    this.prune(now);
+    const botRequests = this.records.filter(record => record.admittedAt > now - 1_000);
+    const requests = this.records.filter(record => record.chatId === chatId);
     const last = requests.at(-1);
     return Math.max(0, this.botCooldown - now, (this.chatCooldown.get(chatId) ?? 0) - now,
-      this.botRequests.length >= this.limits.botPerSecond ? this.botRequests[0]! + 1_000 - now : 0,
-      chatId.startsWith("-") && requests.length >= this.limits.groupPerMinute ? requests[0]! + 60_000 - now : 0,
-      last === undefined ? 0 : last + this.limits.chatIntervalMs - now);
+      botRequests.length >= this.limits.botPerSecond ? botRequests[0]!.admittedAt + 1_000 - now : 0,
+      chatId.startsWith("-") && requests.length >= this.limits.groupPerMinute ? requests[0]!.admittedAt + 60_000 - now : 0,
+      last === undefined ? 0 : last.admittedAt + this.limits.chatIntervalMs - now);
+  }
+
+  private prune(now: number): void {
+    const cutoff = now - 60_000;
+    while (this.records.length && this.records[0]!.admittedAt <= cutoff) this.records.shift();
   }
 
   private schedule(): void {

@@ -3,6 +3,7 @@ import { request as httpRequest } from "node:http";
 import test, { type TestContext } from "node:test";
 
 import { WebServer } from "../src/web/server.js";
+import { TelegramDeliveryBudget } from "../src/telegram/delivery-budget.js";
 import type { WebBridgeApi } from "../src/web/bridge-api.js";
 import type { SessionBindingEvent } from "../src/bridge/sessions/binding.js";
 import { SessionAccessError } from "../src/bridge/sessions/access.js";
@@ -400,6 +401,28 @@ async function fixture(t: TestContext, bridge?: WebBridgeApi): Promise<{ server:
   t.after(() => server.stop());
   return { server, base: `http://127.0.0.1:${address.port}` };
 }
+
+test("Telegram runtime history is read-only and does not acquire the Web window", async t => {
+  const budget = new TelegramDeliveryBudget();
+  budget.tryAdmit("-1", { method: "sendMessage", topicId: 10 });
+  const server = new WebServer({ host: "127.0.0.1", port: 0, telegramDeliveryHistory: chatId => budget.snapshot(chatId) });
+  const address = await server.start(); t.after(() => server.stop());
+  const base = `http://127.0.0.1:${address.port}`;
+  const grant = await acquire(base, "active-window");
+  const response = await fetch(`${base}/api/web/telegram/delivery?chatId=-1`);
+  assert.equal(response.status, 200); assert.equal(response.headers.get("cache-control"), "no-store");
+  const data = await response.json() as { records: Array<{ chatId: string }>; bot: { lastMinute: number } };
+  assert.equal(data.records[0]!.chatId, "-1"); assert.equal(data.bot.lastMinute, 1);
+  assert.equal((await (await fetch(`${base}/api/web/connection`)).json() as { holderWindowId: string | null }).holderWindowId, "active-window");
+  assert.equal((await fetch(`${base}/api/web/window`, { headers: headers(grant) })).status, 200);
+  assert.equal((await fetch(`${base}/api/web/telegram/delivery?chatId=invalid`)).status, 400);
+  assert.equal((await fetch(`${base}/api/web/telegram/delivery?unknown=1`)).status, 400);
+  assert.equal((await fetch(`${base}/api/web/telegram/delivery`, { headers: { origin: "https://other.invalid" } })).status, 403);
+  assert.equal((await fetch(`${base}/api/web/telegram/delivery`, { method: "POST" })).status, 404);
+  assert.equal(budget.snapshot().records.length, 1, "reads do not consume Telegram write quota");
+  const disabled = await fixture(t);
+  assert.equal((await fetch(`${disabled.base}/api/web/telegram/delivery`)).status, 503);
+});
 
 test("catalog requires a window grant and rejects delivery after takeover during a slow read", async (t) => {
   let finish!: () => void;

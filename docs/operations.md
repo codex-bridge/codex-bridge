@@ -221,3 +221,23 @@ corepack yarn native:rebuild
 ```
 
 Restart Bridge only after the rebuild succeeds.
+
+## Telegram delivery diagnostics
+
+On the Bridge host, read `GET /api/web/telegram/delivery` from the running Web
+listener. Add `?chatId=-1000000000000` to filter one physical chat. This local-only,
+read-only endpoint does not acquire a Web window or send Telegram requests.
+
+The response includes the last rolling 60 seconds of budget admissions, current
+Bot/chat counts, limits, and per-attempt metadata: admission/start/finish times,
+source/topic/session reference, method, operation, message type, message ID,
+outcome, error code, and retry delay. Message bodies and credentials are excluded.
+An admitted request cancelled before network I/O still consumes its conservative
+budget slot and is marked `cancelled` with no start time. A network failure after
+starting is marked `unknown`, not confirmed unsuccessful. Fallback and retry
+attempts each have their own row.
+
+Counts and records share the same in-memory ledger. Reads and new admissions
+discard entries at least 60 seconds old; restart clears the ledger. Telegram's
+server-side limits do not reset when Bridge restarts. This endpoint requires
+both Telegram and Web to be enabled; no history is written to the database.
