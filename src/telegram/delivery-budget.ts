@@ -45,6 +45,14 @@ export class TelegramDeliveryBudget {
     return true;
   }
 
+  /** Activity merges above twelve writes/minute; hard admission remains unchanged. */
+  activityDelay(chatId: string): number {
+    this.waitMs(chatId);
+    const requests = this.chatRequests.get(chatId) ?? [];
+    const until = chatId.startsWith("-") && requests.length >= 12 ? requests[requests.length - 12]! + 60_000 : 0;
+    return Math.max(0, until - this.clock.now(), this.botCooldown - this.clock.now());
+  }
+
   observeRateLimit(chatId: string, seconds: number): void {
     if (!Number.isFinite(seconds) || seconds <= 0) return;
     const until = this.clock.now() + seconds * 1_000;

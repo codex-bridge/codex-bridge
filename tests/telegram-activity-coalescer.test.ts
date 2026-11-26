@@ -1,0 +1,244 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { TelegramActivityCoalescer } from "../src/telegram/activity-coalescer.js";
+import { TelegramDeliveryBudget, setTelegramBudget } from "../src/telegram/delivery-budget.js";
+import { TelegramMessageTransport } from "../src/telegram/transport.js";
+import { createActivityMessage, createMessage } from "../src/bridge/messages/factory.js";
+import { renderLegacyMessage } from "../src/bridge/messages/legacy-adapter.js";
+import type { BridgeMessageOptions } from "../src/bridge/transport.js";
+import type { MessageSpec } from "../src/bridge/messages/types.js";
+import type { Bot } from "grammy";
+import { logger } from "../src/logging/logger.js";
+
+logger.configureOutput({ console: "none", file: false });
+const activity = (label: string, text = label, id = "session") => createActivityMessage({
+  kind: "progress", titleLabel: label, session: { id, directory: "/project" }, body: [{ type: "text", text }]
+});
+const reply = () => createMessage({ kind: "codex", session: { id: "session", directory: "/project" }, body: [{ type: "text", text: "Done" }] });
+
+function fixture(t: test.TestContext, initialBusy = true) {
+  let busy = initialBusy, allowed = true, revision = 1, nextId = 0;
+  const writes: Array<{ source: string; id: string; spec: MessageSpec; edit: boolean }> = [];
+  let beforeEdit = async () => {};
+  let failSend = false;
+  const coalescer = new TelegramActivityCoalescer({
+    delay: () => busy ? 60_000 : 0,
+    captureContext: async (_source, id) => {
+      const captured = revision;
+      return allowed ? { key: `${id}:${revision}`, canSend: async () => allowed && captured === revision } : null;
+    },
+    send: async (source, spec, options) => {
+      if (await options?.canSend?.() === false) return null;
+      if (failSend) throw new Error("unknown first send");
+      const id = String(++nextId); writes.push({ source, id, spec, edit: false }); return { message_id: id };
+    },
+    edit: async (source, id, spec, options) => {
+      await beforeEdit();
+      if (await options?.canSend?.() === false) return false;
+      writes.push({ source, id, spec, edit: true }); return true;
+    }
+  });
+  t.after(() => coalescer.stop());
+  return { coalescer, writes, busy: (value: boolean) => { busy = value; }, revoke: () => { allowed = false; },
+    renew: () => { revision++; }, failSend: () => { failSend = true; }, beforeEdit: (callback: typeof beforeEdit) => { beforeEdit = callback; },
+    send: (spec: MessageSpec, source = "telegram:-1:10", options?: BridgeMessageOptions) => coalescer.send(source, spec, options),
+    edit: (id: string, spec: MessageSpec, source = "telegram:-1:10", options?: BridgeMessageOptions) => coalescer.edit(source, id, spec, options) };
+}
+
+test("twenty congested activity records become one card plus one edit before the reply", async t => {
+  const f = fixture(t);
+  for (let i = 0; i < 20; i++) await f.send(activity(i % 2 ? "Called" : "Run", `record ${i}`));
+  assert.equal(f.writes.length, 1, "accepted entries do not each trigger an API edit");
+  await f.send(reply());
+  assert.deepEqual(f.writes.map(w => [w.id, w.edit]), [["1", false], ["1", true], ["2", false]]);
+  const merged = f.writes[1]!.spec;
+  assert.equal(merged.title, "Activity · /project"); assert.equal(merged.presentation, "activity");
+  const text = renderLegacyMessage(merged);
+  let position = -1;
+  for (let i = 0; i < 20; i++) { const next = text.indexOf(`record ${i}`, position + 1); assert.ok(next > position); position = next; }
+});
+
+test("normal load preserves separate cards and later pressure starts merging", async t => {
+  const f = fixture(t, false);
+  const first = await f.send(activity("Run")), second = await f.send(activity("Called"));
+  assert.equal(first!.message_id, "1"); assert.equal(second!.message_id, "2");
+  f.busy(true);
+  const third = await f.send(activity("Edited"));
+  assert.match(third!.message_id, /^tg-activity:/); assert.equal(f.writes.length, 2);
+  await f.send(reply()); assert.equal(f.writes[2]!.id, "2");
+  assert.doesNotMatch(renderLegacyMessage(f.writes[2]!.spec), /Run/);
+});
+
+test("updates target their own logical entry without adding or summing different stages", async t => {
+  const f = fixture(t);
+  const first = await f.send(activity("Run", "Run ×3 · Succeeded ×3"));
+  const second = await f.send(activity("Run", "Run ×2 · Succeeded ×2"));
+  await f.edit(second!.message_id, activity("Compact completed", "Elapsed 42s"));
+  await f.edit(first!.message_id, activity("Run", "Run ×4 · Succeeded ×4"));
+  assert.equal(f.writes.length, 1);
+  await f.send(reply());
+  const text = renderLegacyMessage(f.writes[1]!.spec);
+  assert.match(text, /Run ×4 · Succeeded ×4/); assert.match(text, /Compact completed\nElapsed 42s/);
+  assert.doesNotMatch(text, /Run ×2|Run ×6|Run ×7/);
+});
+
+test("sequences cannot cross a reply, session, lease generation or topic", async t => {
+  const f = fixture(t);
+  await f.send(activity("Run")); await f.send(activity("Called")); await f.send(reply());
+  await f.send(activity("Edited")); await f.send(activity("Compact", "Compacting", "other-session"));
+  f.renew(); await f.send(activity("Run", "new lease", "other-session"));
+  await f.send(activity("Called"), "telegram:-1:20");
+  assert.equal(f.writes.filter(w => !w.edit).length, 6);
+  assert.equal(f.writes.at(-1)!.source, "telegram:-1:20");
+});
+
+test("late edits still update the original card after a reply has closed it", async t => {
+  const f = fixture(t);
+  await f.send(activity("Run")); const compact = await f.send(activity("Compact started"));
+  await f.send(reply()); f.busy(false);
+  await f.edit(compact!.message_id, activity("Compact completed", "Elapsed 1m 42s"));
+  assert.equal(f.writes.at(-1)!.id, "1"); assert.match(renderLegacyMessage(f.writes.at(-1)!.spec), /Run\nRun/);
+  assert.match(renderLegacyMessage(f.writes.at(-1)!.spec), /Elapsed 1m 42s/);
+});
+
+test("revoked and cancelled buffered entries never reach a later transport write", async t => {
+  const f = fixture(t), controller = new AbortController();
+  await f.send(activity("Run")); await f.send(activity("Called", "cancelled"), undefined, { deliverySignal: controller.signal });
+  controller.abort(); await f.send(reply());
+  assert.doesNotMatch(renderLegacyMessage(f.writes[1]!.spec), /cancelled/);
+  const g = fixture(t);
+  await g.send(activity("Run")); await g.send(activity("Called")); g.revoke();
+  await g.coalescer.boundary("telegram:-1:10"); assert.equal(g.writes.length, 1);
+  assert.equal(await g.send(activity("Edited")), null);
+});
+
+test("an admission guard can retire its producer state after buffered acceptance", async t => {
+  const f = fixture(t); let pending = true;
+  await f.send(activity("Run"));
+  const result = await f.send(activity("Rate limit", "weekly: 10% left"), undefined, { canSend: async () => pending });
+  assert.ok(result); pending = false;
+  await f.send(reply());
+  assert.match(renderLegacyMessage(f.writes[1]!.spec), /weekly: 10% left/);
+});
+
+test("missing logical IDs never become numeric Telegram IDs or new sends", async t => {
+  const f = fixture(t);
+  assert.equal(await f.edit("tg-activity:expired", activity("Run")), false);
+  f.failSend(); await assert.rejects(f.send(activity("Run")));
+  assert.deepEqual(f.writes, []);
+});
+
+test("known-card edit retries keep the same physical identity after an unknown edit result", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const f = fixture(t); let edits = 0;
+  await f.send(activity("Run")); await f.send(activity("Called"));
+  f.beforeEdit(async () => { if (++edits === 1) throw new Error("unknown edit outcome"); });
+  await f.coalescer.boundary("telegram:-1:10"); assert.equal(f.writes.length, 1);
+  f.busy(false); t.mock.timers.tick(60_000); await new Promise(setImmediate);
+  assert.equal(f.writes.length, 2); assert.equal(f.writes[1]!.id, "1"); assert.equal(f.writes[1]!.edit, true);
+});
+
+test("shutdown cancels buffer timers instead of replaying temporary activity", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const f = fixture(t);
+  await f.send(activity("Run")); await f.send(activity("Called"));
+  await f.coalescer.stop(); f.busy(false); t.mock.timers.tick(120_000); await new Promise(setImmediate);
+  assert.equal(f.writes.length, 1);
+});
+
+test("removing one logical entry never deletes other entries on the shared card", async t => {
+  const f = fixture(t);
+  const first = await f.send(activity("Run")), second = await f.send(activity("Called"));
+  const removed: string[] = [];
+  const remove = async (id: string) => { removed.push(id); return true; };
+  await f.coalescer.remove("telegram:-1:10", first!.message_id, remove);
+  await f.coalescer.remove("telegram:-1:10", first!.message_id, remove);
+  await f.send(reply());
+  assert.deepEqual(removed, []); assert.match(renderLegacyMessage(f.writes[1]!.spec), /Called/);
+  assert.equal(await f.edit(first!.message_id, activity("Run")), false);
+  assert.ok(f.coalescer.has("telegram:-1:10", second!.message_id));
+});
+
+test("buttons and critical replacements remain separate from a shared activity card", async t => {
+  const f = fixture(t);
+  const first = await f.send(activity("Run")); const second = await f.send(activity("Called"));
+  const error = createMessage({ kind: "error", session: { id: "session", directory: "/project" }, body: [{ type: "text", text: "Connection lost" }] });
+  await f.edit(second!.message_id, error);
+  assert.equal(f.writes.at(-1)!.spec.kind, "error"); assert.equal(f.writes.at(-1)!.edit, false);
+  await f.coalescer.remove("telegram:-1:10", first!.message_id, async () => true);
+  assert.equal(await f.edit(second!.message_id, error), true);
+  assert.equal(f.writes.at(-1)!.id, "2");
+});
+
+test("physical-group soft pressure is shared across topics and does not alter hard admission", () => {
+  let now = 100_000;
+  const budget = new TelegramDeliveryBudget({ now: () => now, sleep: async () => {} });
+  for (let i = 0; i < 12; i++) { assert.equal(budget.tryAcquire("-1"), true); now += 1_000; }
+  assert.ok(budget.activityDelay("-1") > 0); assert.equal(budget.activityDelay("-2"), 0);
+  for (let i = 0; i < 6; i++) { assert.equal(budget.tryAcquire("-1"), true); now += 1_000; }
+  assert.equal(budget.tryAcquire("-1"), false);
+  now += 60_000; assert.equal(budget.activityDelay("-1"), 0);
+});
+
+test("the Telegram transport performs three SDK writes for a congested twenty-entry sequence and reply", async t => {
+  let now = 100_000, nextId = 0;
+  const calls: Array<{ operation: string; id?: number; text: string }> = [];
+  const bot = { api: {
+    sendRichMessage: async (_chat: string, text: { markdown: string }) => { calls.push({ operation: "send", text: text.markdown }); return { message_id: ++nextId }; },
+    editMessageText: async (_chat: string, id: number, text: { markdown: string }) => { calls.push({ operation: "edit", id, text: text.markdown }); return true; }
+  } } as unknown as Bot;
+  const budget = new TelegramDeliveryBudget({ now: () => now, sleep: async () => {} });
+  for (let i = 0; i < 12; i++) { budget.tryAcquire("-1"); now += 1_000; }
+  setTelegramBudget(bot, budget);
+  const transport = new TelegramMessageTransport(bot, text => text); t.after(() => transport.stop());
+  const ids: string[] = [];
+  for (let i = 0; i < 20; i++) ids.push((await transport.sendMessageSpec("telegram:-1:10", activity(`Stage ${i}`)))!.message_id);
+  await transport.sendMessageSpec("telegram:-1:10", reply());
+  assert.deepEqual(calls.map(c => c.operation), ["send", "edit", "send"]);
+  assert.equal(calls[1]!.id, 1); assert.ok(ids.slice(1).every(id => id.startsWith("tg-activity:")));
+  assert.equal(await transport.editMessageText("telegram:-1:10", ids[1]!, "Unsafe unstructured replacement"), false);
+  assert.equal(calls.length, 3);
+});
+
+test("large sequences roll over bounded cards and truncate text without model rewriting", async t => {
+  const f = fixture(t);
+  for (let i = 0; i < 33; i++) await f.send(activity(`Stage ${i}`, "x".repeat(100)));
+  await f.send(reply());
+  assert.equal(f.writes.filter(w => !w.edit).length, 3, "two activity anchors and one reply");
+  for (const write of f.writes.filter(w => w.edit)) {
+    assert.ok(Array.from(write.spec.body.map(p => p.type === "field" ? `${p.label} ${p.value}` : p.text).join("")).length <= 800);
+  }
+});
+
+test("Bridge capture resolves both session identifiers and invalidates an old ownership lease", async t => {
+  const { BridgeService } = await import("../src/bridge/service.js");
+  const { BridgeStore } = await import("../src/store/index.js");
+  const { testConfig } = await import("./bridge-test-config.js");
+  const store = new BridgeStore(":memory:");
+  const bridge = new BridgeService(testConfig(":memory:"), store, {} as never);
+  t.after(async () => { await bridge.shutdown(); store.close(); });
+  const session = await store.upsertDiscoveredSession({ telegramChatId: "chat", codexThreadId: "thread", pathKey: "/project" });
+  await store.setActiveSession("chat", session.id); store.claimSession(session.id, "chat");
+  const direct = await bridge.captureActivityDeliveryContext("chat", session.id);
+  const native = await bridge.captureActivityDeliveryContext("chat", "thread");
+  assert.ok(direct); assert.equal(direct!.key, native!.key); assert.equal(await direct!.canSend(), true);
+  store.requestSessionHandoff(session.id, "other", true);
+  assert.equal(await direct!.canSend(), false);
+  assert.equal(await bridge.captureActivityDeliveryContext("chat", session.id), null);
+});
+
+test("stop cancels an in-flight buffer flush before draining its source queue", async () => {
+  let enter!: () => void;
+  const entered = new Promise<void>(resolve => { enter = resolve; });
+  const coalescer = new TelegramActivityCoalescer({
+    delay: () => 60_000, send: async () => ({ message_id: "1" }),
+    edit: async (_source, _id, _spec, options) => {
+      enter();
+      await new Promise<void>(resolve => { options!.deliverySignal!.addEventListener("abort", () => resolve(), { once: true }); });
+      return false;
+    }
+  });
+  await coalescer.send("-1", activity("Run")); await coalescer.send("-1", activity("Called"));
+  const flushing = coalescer.boundary("-1"); await entered;
+  await coalescer.stop(); await flushing;
+});

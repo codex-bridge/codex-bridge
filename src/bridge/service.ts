@@ -951,6 +951,18 @@ export class BridgeService {
     };
   }
 
+  async captureActivityDeliveryContext(sourceId: string, sessionId: string) {
+    const session = await this.store.getSessionById(sessionId) ?? await this.store.getSessionByThreadId(sessionId);
+    if (!session) return null;
+    const version = this.store.getSessionLease(session.id)?.version;
+    const canSend = async () => {
+      const lease = this.store.getSessionLease(session.id);
+      return lease?.version === version && await canDeliverSession(this.store, session, sourceId) &&
+        (!lease?.ownerBindingId || this.store.getSessionBindingById(lease.ownerBindingId)?.sourceId === sourceId);
+    };
+    return await canSend() ? { key: `${session.id}:${version ?? "unbound"}`, canSend } : null;
+  }
+
   async getHelpMenuActions(telegramChatId: string): Promise<ActionSpec[]> {
     const session = await this.store.getActiveSession(telegramChatId);
     const hasActiveTurn = Boolean(
@@ -1104,6 +1116,7 @@ export class BridgeService {
   async shutdown(): Promise<void> {
     this.goShortcutService.cancelAll();
     this.versionUpdateNotifier.stop();
+    await this.messageSender.stopTransports();
     await this.goShortcutService.drain();
     this.typingService.stop();
     await this.statusLifecycleService.stop();

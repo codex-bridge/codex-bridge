@@ -93,7 +93,7 @@ export function createCodexMessage(input: MessageInput): MessageSpec {
 }
 
 export function createActivityMessage(input: CreateMessageInput): MessageSpec {
-  return createMessage({ ...input, presentation: "activity" });
+  return { ...createMessage({ ...input, presentation: "activity" }), activityLabel: input.titleLabel ?? MESSAGE_LABELS[input.kind] };
 }
 
 export function createCalledMessage(input: MessageInput): MessageSpec {

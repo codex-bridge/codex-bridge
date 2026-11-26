@@ -6,7 +6,7 @@ import type {
 } from "../shared/types.js";
 import type { IncomingAttachment } from "./input/payload.js";
 import type { ActionSpec, MessageSpec, SessionContext } from "./messages/types.js";
-import type { BridgeMessageTransport } from "./transport.js";
+import type { ActivityDeliveryContext, BridgeMessageTransport } from "./transport.js";
 
 export type SessionTranscript = {
   session: SessionRecord;
@@ -30,6 +30,7 @@ export interface BridgeChatPort {
   ensureChatAllowed(chatId: string): Promise<void>;
   getActiveSession(chatId: string): Promise<SessionRecord | null>;
   getActiveSessionContext(chatId: string): Promise<SessionContext | undefined>;
+  captureActivityDeliveryContext?(chatId: string, sessionId: string): Promise<ActivityDeliveryContext | null>;
   getHelpMenuActions(chatId: string): Promise<ActionSpec[]>;
   isRuntimeConnected(): boolean;
 }

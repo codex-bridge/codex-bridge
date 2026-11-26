@@ -59,8 +59,9 @@ test("all live progress branches are activity at construction while history keep
       } });
       assert.equal(live.presentation, "activity", label);
       assert.equal(history.presentation, undefined, label);
-      const { presentation: _presentation, ...content } = live;
-      void _presentation;
+      const { presentation, activityLabel, ...content } = live;
+      assert.equal(presentation, "activity");
+      assert.equal(activityLabel, label);
       assert.deepEqual(content, history);
       assert.equal(renderSlackMessageSpec("slack:T:C", live, null)[0]?.type, "context");
       assert.match(renderTelegramMessageSpec(live).markdown, /^<footer>/);

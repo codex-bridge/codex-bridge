@@ -21,8 +21,11 @@ export type BridgeMessageOptions = {
 };
 
 export type BridgeSentMessage = {
+  /** Transport-issued identity; buffered activity may use a logical message ID. */
   message_id: string;
 };
+
+export type ActivityDeliveryContext = { key: string; canSend: () => Promise<boolean> };
 
 export type MessageRefreshPolicy = { typingEnabled: boolean; workingIntervalMs: number } & (
   | { progressMode: "summary"; hiddenPhaseKinds?: readonly ProgressPhaseKind[] }
@@ -31,6 +34,7 @@ export type MessageRefreshPolicy = { typingEnabled: boolean; workingIntervalMs: 
 
 export interface BridgeMessageTransport {
   readonly name: string;
+  stop?(): Promise<void>;
   /** Native structured transports receive whole specs, without chat-platform splitting. */
   readonly wholeMessageSpecs?: boolean;
   readonly refreshPolicy?: MessageRefreshPolicy;

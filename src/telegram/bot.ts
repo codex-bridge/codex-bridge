@@ -61,7 +61,8 @@ function getCommandArgument(text: string): string {
 
 export function buildTelegramBot(config: AppConfig, service: BridgeTelegramBotPort, bot = new Bot(config.telegramBotToken), apiOptions?: TelegramApiOptions): Bot {
   configureTelegramApi(bot, 10_000, apiOptions);
-  const transport = new TelegramMessageTransport(bot, formatTelegramHtml);
+  const transport = new TelegramMessageTransport(bot, formatTelegramHtml, undefined,
+    service.captureActivityDeliveryContext?.bind(service));
   const acknowledge = (ctx: Context, text?: string): Promise<void> => acknowledgeTelegramCallback(
     // grammY types signals through its legacy polyfill; Node's native signal is runtime-compatible.
     signal => ctx.answerCallbackQuery(text ? { text } : undefined,

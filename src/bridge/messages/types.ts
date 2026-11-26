@@ -79,5 +79,7 @@ export type MessageSpec = {
   delivery?: DeliverySpec;
   decision?: DecisionContext;
   presentation?: "activity";
+  /** Semantic label retained separately from the directory-bearing title. */
+  activityLabel?: string;
   surface?: "session-selector" | "session-status" | "action-result";
 };

@@ -177,6 +177,9 @@ also lets you release ownership back to external Codex when Bridge permits it.
   continuously.
 - Quota reminders are tracked separately by reset time. Ordinary updates are
   combined before Actions; exhausted limits are reported immediately.
+- When Telegram delivery is busy, consecutive subdued activity records for the
+  same session share a message card. Replies and interactive prompts remain
+  separate; temporary merged entries may be lost on restart.
 - Successful automatic approval reviews stay quiet. Review problems, approval
   requests and questions remain visible. MCP connection status appears as a
   separate subdued message before Actions, once per changed session state.

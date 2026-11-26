@@ -1,5 +1,5 @@
 import { GrammyError, type Bot, type InlineKeyboard } from "grammy";
-import type { BridgeMessageOptions, BridgeMessageTransport, BridgeSentMessage } from "../bridge/transport.js";
+import type { ActivityDeliveryContext, BridgeMessageOptions, BridgeMessageTransport, BridgeSentMessage } from "../bridge/transport.js";
 import { renderLegacyMessage } from "../bridge/messages/legacy-adapter.js";
 import type { MessageSpec } from "../bridge/messages/types.js";
 import { logger } from "../logging/logger.js";
@@ -10,23 +10,38 @@ import { timeTelegramApi } from "./delivery-timing.js";
 import { TelegramApiScheduler, telegramSchedulerFor, telegramDeliveryContext, TelegramDeliveryCancelled } from "./api-scheduler.js";
 import { classifyMessageEditError } from "../bridge/messages/edit-result.js";
 import { telegramBudgetFor, telegramRefreshPolicy } from "./delivery-budget.js";
+import { TelegramActivityCoalescer } from "./activity-coalescer.js";
 
 type TelegramSendOptions = { disable_notification?: boolean; message_thread_id?: number };
 
 export class TelegramMessageTransport implements BridgeMessageTransport {
   readonly name = "telegram";
   readonly refreshPolicy = telegramRefreshPolicy;
+  private readonly activity: TelegramActivityCoalescer;
 
   waitForBackgroundRefresh(sourceId: string, sessionId: string, signal: AbortSignal): Promise<boolean> {
     return telegramBudgetFor(this.bot).waitForRefresh(sourceId, sessionId, signal);
   }
 
   constructor(private readonly bot: Bot, private readonly formatHtml: (text: string) => string,
-    private readonly scheduler: TelegramApiScheduler = telegramSchedulerFor(bot)) {}
+    private readonly scheduler: TelegramApiScheduler = telegramSchedulerFor(bot),
+    captureContext?: (source: string, sessionId: string) => Promise<ActivityDeliveryContext | null>) {
+    this.activity = new TelegramActivityCoalescer({
+      delay: chat => telegramBudgetFor(bot).activityDelay(chat), captureContext,
+      send: (source, spec, options) => this.sendRawSpec(source, spec, options),
+      edit: (source, id, spec, options) => this.editRawSpec(source, id, spec, options)
+    });
+  }
+
+  stop(): Promise<void> { return this.activity.stop(); }
 
   canHandle(sourceId: string): boolean { return parseTelegramAddress(sourceId) !== null; }
 
   async sendMessageSpec(sourceId: string, spec: MessageSpec, options?: BridgeMessageOptions): Promise<BridgeSentMessage | null> {
+    return this.activity.send(sourceId, spec, options);
+  }
+
+  private async sendRawSpec(sourceId: string, spec: MessageSpec, options?: BridgeMessageOptions): Promise<BridgeSentMessage | null> {
     const rendered = renderTelegramMessageSpec(spec);
     return this.write(sourceId, options, async target => {
       const sendOptions = this.sendOptions(target, options);
@@ -45,6 +60,7 @@ export class TelegramMessageTransport implements BridgeMessageTransport {
 
   async sendMessage(sourceId: string, text: string, options?: BridgeMessageOptions): Promise<BridgeSentMessage | null> {
     if (options?.messageSpec) return this.sendMessageSpec(sourceId, options.messageSpec, options);
+    await this.activity.boundary(sourceId);
     const html = options?.textFormat === "html";
     return this.write(sourceId, options, async target => {
       const sent = await timeTelegramApi("sendMessage", () => this.bot.api.sendMessage(target.chatId, html ? options.formattedText ?? this.formatHtml(text) : text, {
@@ -56,6 +72,7 @@ export class TelegramMessageTransport implements BridgeMessageTransport {
 
   async editMessageText(sourceId: string, messageId: string, text: string, options?: BridgeMessageOptions): Promise<boolean> {
     if (options?.messageSpec) return this.editMessageSpec(sourceId, messageId, options.messageSpec, options);
+    if (this.activity.has(sourceId, messageId) || this.activity.isLogical(messageId)) return false;
     const html = options?.textFormat === "html";
     return this.edit(sourceId, options, async target => {
       await timeTelegramApi("editMessageText", () => this.bot.api.editMessageText(target.chatId, Number(messageId), html ? options.formattedText ?? this.formatHtml(text) : text, {
@@ -66,6 +83,10 @@ export class TelegramMessageTransport implements BridgeMessageTransport {
   }
 
   async editMessageSpec(sourceId: string, messageId: string, spec: MessageSpec, options?: BridgeMessageOptions): Promise<boolean> {
+    return this.activity.edit(sourceId, messageId, spec, options);
+  }
+
+  private async editRawSpec(sourceId: string, messageId: string, spec: MessageSpec, options?: BridgeMessageOptions): Promise<boolean> {
     const rendered = renderTelegramMessageSpec(spec);
     return this.edit(sourceId, options, async target => {
       // Edits identify an existing message in the physical chat; no topic field is accepted.
@@ -90,15 +111,18 @@ export class TelegramMessageTransport implements BridgeMessageTransport {
   }
 
   async deleteMessage(sourceId: string, messageId: string): Promise<boolean> {
-    return await this.write(sourceId, undefined, async target => {
-      await timeTelegramApi("deleteMessage", () => this.bot.api.deleteMessage(target.chatId, Number(messageId))); return true;
-    }, { operation: "delete" }) ?? false;
+    return this.activity.remove(sourceId, messageId, async physicalId => await this.write(sourceId, undefined, async target => {
+      await timeTelegramApi("deleteMessage", () => this.bot.api.deleteMessage(target.chatId, Number(physicalId))); return true;
+    }, { operation: "delete" }) ?? false);
   }
 
   async clearMessageActions(sourceId: string, messageId: string, _text?: string, _contentBlocks?: unknown[]): Promise<boolean> {
     void _text; void _contentBlocks;
+    if (this.activity.isPlainActivity(sourceId, messageId)) return true;
+    const physicalId = this.activity.physicalId(sourceId, messageId);
+    if (this.activity.isLogical(messageId) && !physicalId) return false;
     return this.edit(sourceId, undefined, async target => {
-      await timeTelegramApi("editMessageReplyMarkup", () => this.bot.api.editMessageReplyMarkup(target.chatId, Number(messageId), { reply_markup: undefined })); return true;
+      await timeTelegramApi("editMessageReplyMarkup", () => this.bot.api.editMessageReplyMarkup(target.chatId, Number(physicalId ?? messageId), { reply_markup: undefined })); return true;
     }, { operation: "clear_actions" });
   }
 

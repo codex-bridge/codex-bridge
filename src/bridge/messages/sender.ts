@@ -47,6 +47,10 @@ export class MessageDeliveryService {
     this.transports.push(transport);
   }
 
+  async stopTransports(): Promise<void> {
+    await Promise.all(this.transports.map(transport => transport.stop?.()));
+  }
+
   requireTransport(chatId: string): BridgeMessageTransport {
     const transport = this.transports.find((candidate) => candidate.canHandle(chatId));
     if (!transport) {
