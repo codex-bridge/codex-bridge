@@ -45,7 +45,8 @@ export class AgentFileServer {
       let input: unknown;
       try { input = JSON.parse(Buffer.concat(chunks).toString("utf8")); }
       catch { throw new FileDeliveryError(400, "Invalid JSON request."); }
-      const result = await this.delivery.send(token, input);
+      const caller = request.headers["x-bridge-codex-thread-id"];
+      const result = await this.delivery.send(token, input, typeof caller === "string" ? caller : undefined);
       json(result.status === "sent" ? 200 : 502, result);
     } catch (error) {
       json(error instanceof FileDeliveryError ? error.statusCode : 500,

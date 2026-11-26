@@ -34,6 +34,20 @@ handoff preserves the current turn's destination. Selection changes, ownership
 transfer, turn completion/interruption, expiration, and restart invalidate it.
 Never reuse a command context from another turn.
 
+The command reads the runtime `CODEX_THREAD_ID` supplied by Codex and checks it
+against the context's native thread ID. It does not accept a session-ID command
+option or fall back to another environment variable. A missing or mismatched
+identity is rejected before contacting Bridge. Bridge independently checks the
+caller thread ID against the bearer context before reading the file or returning
+a cached result. Concurrent sessions therefore keep separate contexts and
+request-ID histories, including when their request IDs happen to match.
+
+This is an accidental-misrouting check, not process authentication: a local
+client can deliberately forge its environment or HTTP headers. The bearer
+credential remains the authorization boundary in Bridge's trusted-host model.
+After upgrading from a context format without a thread ID, start a new normal
+turn or send a normal follow-up to receive the current context.
+
 Telegram uploads participate in the same physical-group budget, chronological
 API queue, and rolling delivery diagnostics as other Telegram writes. File
 uploads have a longer network deadline than small message writes.
@@ -88,3 +102,8 @@ The endpoint accepts only these JSON fields:
 It does not accept platform, channel, chat, Topic, or thread overrides. Calls
 from browsers, cross-origin requests, invalid contexts, and oversized request
 bodies are rejected. Bot tokens remain inside Bridge.
+
+The command sets the required `X-Bridge-Codex-Thread-Id` header from its runtime
+identity automatically. Supplying a bearer without this independent caller
+field, or with a different thread ID, returns HTTP 403. That header is a
+cross-check and does not select the destination or replace bearer authentication.

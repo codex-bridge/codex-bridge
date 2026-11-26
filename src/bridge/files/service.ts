@@ -75,7 +75,7 @@ export class FileDeliveryService {
       if (this.grants.size >= 2048) throw new FileDeliveryError(429, "Too many active file delivery contexts.");
       const token = randomBytes(32).toString("base64url");
       const contextPath = join(this.directory, `${token.slice(0, 16)}.json`);
-      writeFileSync(contextPath, JSON.stringify({ url: this.endpoint.url, token }), { mode: 0o600, flag: "wx" });
+      writeFileSync(contextPath, JSON.stringify({ url: this.endpoint.url, token, threadId: session.codexThreadId }), { mode: 0o600, flag: "wx" });
       grant = { token, contextPath, session, sourceId, bindingId: binding.id,
         turnId, createdAt: Date.now(), requests: new Map() };
       this.grants.set(grant.token, grant);
@@ -89,6 +89,7 @@ export class FileDeliveryService {
         "Quote file paths and captions for the current shell. Do not print the context credential or include it in your reply.",
         "Reuse the same request-id for the same send attempt. A failed or unknown result is not permission to resend with a new ID.",
         "The destination is fixed by Bridge. Do not supply a chat ID or choose another destination.",
+        "The command checks Codex's runtime CODEX_THREAD_ID against this context. Do not set or override that environment variable.",
         "The limit is 50 MB per file and 1000 characters per caption. Use the current context, not credentials from earlier turns.",
         "This uses a loopback HTTP endpoint; follow the current Codex sandbox and approval rules if network access needs permission."
       ].join("\n"),
@@ -112,9 +113,12 @@ export class FileDeliveryService {
       selected?.id === grant.session.id && selected.codexArchivedAt === null;
   }
 
-  async send(token: string, input: unknown): Promise<FileDeliveryResult> {
+  async send(token: string, input: unknown, callerThreadId: string | undefined): Promise<FileDeliveryResult> {
     const grant = this.grants.get(token);
     if (!grant) throw new FileDeliveryError(401, "File delivery context is unavailable.");
+    if (!callerThreadId || callerThreadId !== grant.session.codexThreadId) {
+      throw new FileDeliveryError(403, "Caller Codex session does not match this file delivery context.");
+    }
     if (!validFileDeliveryInput(input)) throw new FileDeliveryError(400, "Expected an absolute file path, requestId, and optional caption.");
     if (!await this.isCurrent(grant)) throw new FileDeliveryError(409, "This turn or conversation is no longer available for file delivery.");
     const fingerprint = createHash("sha256").update(JSON.stringify([input.path, input.caption ?? ""])).digest("hex");

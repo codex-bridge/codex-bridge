@@ -34,6 +34,12 @@ test("Telegram file uploads preserve Topic routing and share the raw-write budge
   assert.equal(JSON.stringify(record).includes("exact file bytes"), false);
   assert.equal(await transport.sendFile("telegram:-100001:42", file, { canSend: async () => false }), null);
   assert.equal(calls.length, 1);
+  await Promise.all([
+    transport.sendFile("telegram:-100001:42", { ...file, sessionId: "session-a" }),
+    transport.sendFile("telegram:-100001:43", { ...file, sessionId: "session-b" })
+  ]);
+  assert.deepEqual(budget.snapshot().records.slice(-2).map(item => [item.chatId, item.topicId, item.sessionId]),
+    [["-100001", 42, "session-a"], ["-100001", 43, "session-b"]]);
 });
 
 function slackFixture(t: TestContext) {
