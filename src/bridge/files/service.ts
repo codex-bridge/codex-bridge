@@ -83,15 +83,10 @@ export class FileDeliveryService {
     const current = grant;
     if (current.context) return current.context;
     current.context = {
-      instruction: ["Bridge file delivery is available for this conversation.",
-        "Only when the user requests a file, run the following command with an absolute path to a local regular file:",
+      instruction: ["When asked, send a local file here (max 50 MB; caption 1000 chars):",
         `${this.endpoint.command} --context ${quoteFileCommandArgument(current.contextPath)} --path <absolute-file-path> --request-id <unique-id> [--caption <text>]`,
-        "Quote file paths and captions for the current shell. Do not print the context credential or include it in your reply.",
-        "Reuse the same request-id for the same send attempt. A failed or unknown result is not permission to resend with a new ID.",
-        "The destination is fixed by Bridge. Do not supply a chat ID or choose another destination.",
-        "The command checks Codex's runtime CODEX_THREAD_ID against this context. Do not set or override that environment variable.",
-        "The limit is 50 MB per file and 1000 characters per caption. Use the current context, not credentials from earlier turns.",
-        "This uses a loopback HTTP endpoint; follow the current Codex sandbox and approval rules if network access needs permission."
+        "Quote arguments; use this turn's context. Keep credentials private; never override CODEX_THREAD_ID.",
+        "Reuse request IDs; don't bypass failed/unknown results with new IDs. Follow sandbox approval rules."
       ].join("\n"),
       bind: id => { current.turnId = id; },
       revoke: () => { this.remove(current); }
