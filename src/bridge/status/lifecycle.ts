@@ -177,7 +177,7 @@ export class StatusLifecycleService {
       const existing = this.deps.statusMessageBySession.get(session.id);
       if (!existing && generation.initialSendUncertain) return;
       if (existing && (labelChanged || detailChanged || observed)) this.pendingEdits.add(session.id);
-      const interval = refreshPolicy?.workingIntervalMs ?? 20_000;
+      const interval = refreshPolicy?.workingIntervalMs ?? 30_000;
       const nextEditAt = Math.max(lastEditAt + interval, this.retryNotBefore.get(session.id) ?? 0);
       if (existing && !immediate && now < nextEditAt) {
         this.cancelRefresh(session.id);
@@ -325,7 +325,9 @@ export class StatusLifecycleService {
   }
 
   formatRecoveryIssue(event: AppServerErrorEvent): string {
-    return `Issue · ${this.summarizeRecoveryIssue(event)}`;
+    const summary = this.summarizeRecoveryIssue(event);
+    const details = [...new Set(event.details ?? [])].filter(detail => detail !== event.message && detail !== summary);
+    return formatStatusDetailPreview([`Issue · ${summary}`, ...details].join(" · "));
   }
 
   private createSessionStatusMessageSpec(
@@ -431,7 +433,6 @@ export class StatusLifecycleService {
     if (reconnectMatch) return `Reconnecting ${reconnectMatch[1]?.replace(/\s+/g, "")}`;
     if (/apply_patch verification failed/i.test(message)) return "apply_patch failed";
     if (/No such file or directory/i.test(message) || /Failed to read file to update/i.test(message)) return "file not found";
-    if (event.stage === "stream") return "stream error";
     return formatStatusDetailPreview(message);
   }
 }

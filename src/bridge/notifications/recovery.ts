@@ -79,6 +79,9 @@ export class NotificationRecoveryService {
     if (context?.closed && errorEvent.retrying) return;
     logger.warn("bridge.notification.error", {
       threadId: errorEvent.threadId,
+      turnId: turnId ?? null,
+      retrying: errorEvent.retrying === true,
+      detailCount: errorEvent.details?.length ?? 0,
       stage: errorEvent.stage,
       message: errorEvent.message
     });

@@ -32,7 +32,7 @@ function fixture() {
     setEdit: (implementation: typeof edit) => { edit = implementation; } };
 }
 
-test("Telegram summary-only progress retains Working with a twenty-second change interval", async t => {
+test("Telegram summary-only progress retains Working with a thirty-second change interval", async t => {
   t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 100_000 });
   const f = fixture(); t.after(() => f.lifecycle.stop());
   f.deps.getRefreshPolicy = () => telegramRefreshPolicy;
@@ -40,11 +40,11 @@ test("Telegram summary-only progress retains Working with a twenty-second change
   await f.lifecycle.setSessionStatus(session, "Working");
   assert.equal(f.sent.length, 1);
   for (const label of ["Thinking", "Running command", "Waiting"]) await f.lifecycle.setSessionStatus(session, label);
-  t.mock.timers.tick(19_999); await new Promise(setImmediate);
+  t.mock.timers.tick(29_999); await new Promise(setImmediate);
   assert.equal(f.edits.length, 0);
   t.mock.timers.tick(1); await new Promise(setImmediate);
   assert.equal(f.edits.length, 1);
-  assert.match(renderLegacyMessage(f.edits[0]!.spec), /Working · Waiting · 20s/);
+  assert.match(renderLegacyMessage(f.edits[0]!.spec), /Working · Waiting · 30s/);
   t.mock.timers.tick(60_000); await new Promise(setImmediate);
   await f.lifecycle.setSessionStatus(session, "Waiting");
   assert.equal(f.edits.length, 1, "unchanged status does not refresh the elapsed clock");
@@ -92,17 +92,17 @@ test("shared Working windows keep ordered changes, including a return to the dis
   await f.lifecycle.setSessionStatus(session, "Running command");
   await f.lifecycle.setSessionStatus(session, "Thinking");
   await f.lifecycle.setSessionStatus(session, "Working");
-  t.mock.timers.tick(14_999); await settleStatus(f);
+  t.mock.timers.tick(24_999); await settleStatus(f);
   assert.equal(f.edits.length, 0);
   t.mock.timers.tick(1); await settleStatus(f);
   const text = renderLegacyMessage(f.edits[0]!.spec);
-  assert.match(text, /Working · Working · 20s/);
+  assert.match(text, /Working · Working · 30s/);
   assert.match(text, /Recent: Thinking → Running command → Thinking → Working/);
   t.mock.timers.tick(60_000); await settleStatus(f);
   assert.equal(f.edits.length, 1, "no changes means no polling writes");
 });
 
-test("Done flushes unseen Recent immediately without waiting for the twenty-second window", async t => {
+test("Done flushes unseen Recent immediately without waiting for the thirty-second window", async t => {
   t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 100_000 });
   const f = fixture(); t.after(() => f.lifecycle.stop());
   f.deps.getRefreshPolicy = () => telegramRefreshPolicy;
@@ -126,7 +126,7 @@ test("Done includes only changes not acknowledged by earlier successful updates"
   f.deps.getRefreshPolicy = () => telegramRefreshPolicy;
   await f.lifecycle.setSessionStatus(session, "Working");
   await f.lifecycle.setSessionStatus(session, "Thinking");
-  t.mock.timers.tick(20_000); await settleStatus(f);
+  t.mock.timers.tick(30_000); await settleStatus(f);
   assert.match(renderLegacyMessage(f.edits[0]!.spec), /Recent: Thinking/);
   await f.lifecycle.setSessionStatus(session, "Running command");
   await f.lifecycle.clearSessionStatus(session);
@@ -145,10 +145,10 @@ test("unsynchronized edits remain unseen and appear in the final Recent", async 
   await f.lifecycle.setSessionStatus(session, "Working");
   f.setEdit(async () => false);
   await f.lifecycle.setSessionStatus(session, "Running command");
-  t.mock.timers.tick(20_000); await settleStatus(f);
+  t.mock.timers.tick(30_000); await settleStatus(f);
   f.setEdit(async () => true);
   await f.lifecycle.clearSessionStatus(session);
-  assert.match(renderLegacyMessage(f.edits.at(-1)!.spec), /Working · Done · 20s\nRecent: Running command/);
+  assert.match(renderLegacyMessage(f.edits.at(-1)!.spec), /Working · Done · 30s\nRecent: Running command/);
   assert.equal(f.sent.length, 1);
 });
 
@@ -187,11 +187,11 @@ test("errors update Working immediately, deduplicate and restart the ordinary wi
   assert.equal(f.edits.length, 1);
   f.deps.isThreadBusy = () => false;
   await f.lifecycle.setSessionStatus(session, "Running command");
-  t.mock.timers.tick(18_999); await settleStatus(f);
+  t.mock.timers.tick(28_999); await settleStatus(f);
   assert.equal(f.edits.length, 1);
   t.mock.timers.tick(1); await settleStatus(f);
-  assert.equal(f.edits.length, 2, "duplicate errors did not move the 28s deadline");
-  assert.match(renderLegacyMessage(f.edits[1]!.spec), /Working · Running command · 28s/);
+  assert.equal(f.edits.length, 2, "duplicate errors did not move the 38s deadline");
+  assert.match(renderLegacyMessage(f.edits[1]!.spec), /Working · Running command · 38s/);
   assert.doesNotMatch(renderLegacyMessage(f.edits[1]!.spec), /connection lost/);
 });
 
@@ -222,7 +222,7 @@ test("a refresh queued during delivery cannot restore an older state over a newe
   const blocked = new Promise<void>(resolve => { release = resolve; });
   const ready = new Promise<void>(resolve => { entered = resolve; });
   f.setEdit(async () => { entered(); await blocked; return true; });
-  t.mock.timers.tick(20_000);
+  t.mock.timers.tick(30_000);
   const delivering = f.lifecycle.setSessionStatus(session, "Running command");
   await ready;
   const newer = f.lifecycle.setSessionStatus(session, "Waiting");
@@ -231,8 +231,8 @@ test("a refresh queued during delivery cannot restore an older state over a newe
   await new Promise(setImmediate);
   release(); await Promise.all([delivering, newer, refresh]);
   f.setEdit(async () => true);
-  t.mock.timers.tick(20_000); await settleStatus(f);
-  assert.match(renderLegacyMessage(f.edits.at(-1)!.spec), /Working · Waiting · 40s/);
+  t.mock.timers.tick(30_000); await settleStatus(f);
+  assert.match(renderLegacyMessage(f.edits.at(-1)!.spec), /Working · Waiting · 1m 0s/);
   assert.match(renderLegacyMessage(f.edits.at(-1)!.spec), /Recent: Waiting/);
 });
 
@@ -245,12 +245,12 @@ test("queue-only changes refresh Working through the same interval", async t => 
   await f.lifecycle.setSessionStatus(session, "Working");
   queued = 2;
   await f.lifecycle.refreshSessionStatus(session);
-  t.mock.timers.tick(19_999); await new Promise(setImmediate);
+  t.mock.timers.tick(29_999); await new Promise(setImmediate);
   assert.equal(f.edits.length, 0);
   queued = 3;
   t.mock.timers.tick(1); await new Promise(setImmediate);
   assert.match(renderLegacyMessage(f.edits[0]!.spec), /Queued: 3/);
-  t.mock.timers.tick(20_000);
+  t.mock.timers.tick(30_000);
   await f.lifecycle.refreshSessionStatus(session);
   assert.equal(f.edits.length, 1, "duplicate queue notifications do not refresh the clock");
   await f.lifecycle.clearSessionStatus(session);
@@ -541,11 +541,11 @@ test("Working intervals start at confirmed delivery rather than time spent waiti
   const creating = f.lifecycle.setSessionStatus(session, "Working"); await ready;
   t.mock.timers.tick(15_000); release(); await creating;
   await f.lifecycle.setSessionStatus(session, "Thinking");
-  t.mock.timers.tick(19_999); await new Promise(setImmediate);
+  t.mock.timers.tick(29_999); await new Promise(setImmediate);
   assert.equal(f.edits.length, 0, "the initial network wait does not consume the next update interval");
   t.mock.timers.tick(1); await new Promise(setImmediate);
   assert.equal(f.edits.length, 1);
-  assert.match(renderLegacyMessage(f.edits[0]!.spec), /Working · Thinking · 35s/);
+  assert.match(renderLegacyMessage(f.edits[0]!.spec), /Working · Thinking · 45s/);
 });
 
 async function settleStatus(f: ReturnType<typeof fixture>): Promise<void> {
@@ -569,7 +569,7 @@ test("Preparing creates one panel without controls and activates immediately bef
   assert.equal(f.edits[0]!.spec.actions.length, 2);
   await f.lifecycle.setSessionStatus(session, "Thinking");
   await f.lifecycle.setSessionStatus(session, "Running command");
-  t.mock.timers.tick(19_999); await new Promise(setImmediate);
+  t.mock.timers.tick(29_999); await new Promise(setImmediate);
   assert.equal(f.edits.length, 1);
   t.mock.timers.tick(1); await new Promise(setImmediate);
   assert.equal(f.edits.length, 2);

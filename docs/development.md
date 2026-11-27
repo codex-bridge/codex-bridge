@@ -181,11 +181,25 @@ persist without a platform message ID. At the phase boundary or turn end, Bridge
 creates one summary in workflow order, before the next chronological message.
 Late results edit that summary rather than creating another block. Slack and Web
 keep their existing live previews. Telegram retains a Working panel with status
-changes coalesced at a minimum twenty-second interval, without clock-only refreshes.
+changes coalesced at a minimum thirty-second interval, without clock-only refreshes.
 It omits typing; approvals, questions, conversation replies and Actions remain
 available. Queue-count changes use the same interval and duplicate observations
 do not refresh the clock. Completion cancels pending refreshes and finalizes the
 existing panel without waiting for its change interval; write budgets still apply.
+
+The shared Working default is thirty seconds. Error/recovery observations bypass
+this interval and idle/background admission immediately, retaining bounded public
+error details such as an overload reason alongside the reconnect message. Normal
+changes start a new interval after a confirmed delivery; unchanged observations
+do not move its deadline. Physical write queues and platform budgets still apply.
+
+Codex 0.172.0 release builds hide the first Responses WebSocket retry notification.
+Bridge cannot display an error it never receives and does not read Codex logs or
+databases at runtime to infer retries. No retry countdown is guessed. For the next
+incident, correlate the inbound `codex.notification` error metadata (thread, turn,
+retry flag and public-detail counts), `bridge.notification.error`, notification
+queue timing and transport delivery timing. The inbound metadata omits error
+payloads and detail text and is logged before Bridge routing or deduplication.
 
 Telegram hides Run phases, including their success and failure summaries. Events,
 counts and phase boundaries remain stored; Called, Edited and Working retain

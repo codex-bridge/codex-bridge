@@ -27,6 +27,7 @@ import {
   type CodexConfigSnapshot
 } from "./config-snapshot.js";
 import {
+  extractErrorEvent,
   extractTurnLifecycleEvent
 } from "./notification-events.js";
 import {
@@ -992,7 +993,12 @@ export class CodexAppServerClient {
     if (lifecycle) {
       this.threadRuntimeState.trackTurnLifecycle(lifecycle.kind, lifecycle.turnId);
     }
-    logger.info("codex.notification", { method: notification.method });
+    const errorEvent = extractErrorEvent(notification);
+    logger.info("codex.notification", { method: notification.method,
+      ...(errorEvent ? { threadId: errorEvent.threadId, turnId: errorEvent.turnId ?? null,
+        retrying: errorEvent.retrying === true, stage: errorEvent.stage,
+        messageChars: errorEvent.message.length, detailCount: errorEvent.details?.length ?? 0,
+        detailChars: errorEvent.details?.reduce((total, detail) => total + detail.length, 0) ?? 0 } : {}) });
     for (const listener of this.notificationListeners) {
       listener(notification);
     }

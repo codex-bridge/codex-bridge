@@ -9,10 +9,12 @@ import type { CodexAppServerClient } from "../src/codex/client.js";
 import { extractErrorEvent, extractTurnLifecycleEvent } from "../src/codex/notification-events.js";
 import { BridgeStore } from "../src/store/index.js";
 import { testConfig } from "./bridge-test-config.js";
+import type { MessageRefreshPolicy } from "../src/bridge/transport.js";
+import { telegramRefreshPolicy } from "../src/telegram/delivery-budget.js";
 
 type Notification = { method: string; params: Record<string, unknown> };
 
-async function harness(t: test.TestContext, options: { failNoticeOnce?: boolean; autoCompact?: boolean } = {}) {
+async function harness(t: test.TestContext, options: { failNoticeOnce?: boolean; autoCompact?: boolean; refreshPolicy?: MessageRefreshPolicy } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "codex-bridge-turn-error-"));
   const store = new BridgeStore(join(directory, "bridge.sqlite"));
   const sends: string[] = [];
@@ -28,6 +30,7 @@ async function harness(t: test.TestContext, options: { failNoticeOnce?: boolean;
   } as unknown as CodexAppServerClient);
   service.registerMessageTransport({
     name: "test",
+    refreshPolicy: options.refreshPolicy,
     canHandle: () => true,
     sendMessage: async (_chat, text) => {
       if (options.failNoticeOnce && /^Codex error/.test(text)) {
@@ -92,6 +95,36 @@ test("terminal reasons extract only human-readable error messages and retain tur
   assert.equal(extractErrorEvent({
     method: "error", params: { threadId: "thread", turnId: "turn", error: { message: "Denied" }, willRetry: false }
   })?.turnId, "turn");
+});
+
+test("a retry notification immediately shows its overload cause inside the thirty-second Working window", async t => {
+  const h = await harness(t, { refreshPolicy: telegramRefreshPolicy });
+  await h.start();
+  const notification = { method: "error", params: {
+    threadId: "thread", turnId: "turn", willRetry: true,
+    error: { message: "Reconnecting... 1/5", codexErrorInfo: "serverOverloaded",
+      additionalDetails: "Our servers are currently overloaded. Please try again later.", internal: "private instruction" }
+  } };
+  await h.send(notification);
+  assert.match(h.edits.at(-1) ?? "", /Working · Recovering[\s\S]*Issue · Reconnecting 1\/5 · Server overloaded/);
+  assert.match(h.edits.at(-1) ?? "", /Our servers are currently overloaded/);
+  assert.doesNotMatch(h.edits.at(-1) ?? "", /private instruction|estimated|countdown/);
+  assert.equal(h.sends.filter(text => text.startsWith("Codex error")).length, 0);
+  const count = h.edits.length;
+  await h.send(notification);
+  assert.equal(h.edits.length, count, "identical retry observations do not trigger another edit");
+  assert.deepEqual(h.codexCalls, [], "Bridge does not stop or replay the turn");
+});
+
+test("legacy stream retries preserve the public reason instead of replacing it with a generic stream error", async t => {
+  const h = await harness(t, { refreshPolicy: telegramRefreshPolicy });
+  await h.start();
+  await h.send({ method: "codex/event/stream_error", params: {
+    threadId: "thread", turnId: "turn", willRetry: true, msg: "Upstream capacity unavailable"
+  } });
+  assert.match(h.edits.at(-1) ?? "", /Working · Recovering[\s\S]*Issue · Upstream capacity unavailable/);
+  assert.equal(h.sends.filter(text => text.startsWith("Codex error")).length, 0);
+  assert.deepEqual(h.codexCalls, []);
 });
 
 test("a richer terminal error sends only unseen public details and does not repeat the original error", async t => {

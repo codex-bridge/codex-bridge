@@ -1,6 +1,7 @@
 import { asRecord, firstString } from "./protocol-utils.js";
 
 const categories: Record<string, string> = {
+  serverOverloaded: "Server overloaded",
   apiKeySpendLimitExceeded: "API key spend limit reached",
   organizationSpendLimitExceeded: "Organization spend limit reached",
   projectSpendLimitExceeded: "Project spend limit reached",
