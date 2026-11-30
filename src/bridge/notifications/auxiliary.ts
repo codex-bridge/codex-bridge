@@ -53,8 +53,10 @@ export class NotificationAuxiliaryService {
     });
   }
 
-  rememberTokenUsage(usage: AppServerTokenUsageEvent): void {
+  async rememberTokenUsage(usage: AppServerTokenUsageEvent): Promise<void> {
     this.deps.tokenUsageTracker.remember(usage);
+    const session = await this.deps.resolveNotificationSession(usage.threadId);
+    if (session) await this.deps.refreshSessionStatus(session);
   }
 
   async handleResolvedRequest(requestId: string): Promise<void> {

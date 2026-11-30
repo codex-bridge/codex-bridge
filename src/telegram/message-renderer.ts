@@ -71,7 +71,9 @@ export function renderTelegramMessageSpecChunks(
 function renderRichMarkdownBodyPart(part: MessageBodyPart): string {
   switch (part.type) {
     case "text":
-      return `<p>${renderRichHtmlText(part.text)}</p>`;
+      return part.tone === "muted"
+        ? `<footer>${renderRichHtmlText(part.text)}</footer>`
+        : `<p>${renderRichHtmlText(part.text)}</p>`;
     case "markdown":
       return separateTelegramTables(part.text);
     case "code":

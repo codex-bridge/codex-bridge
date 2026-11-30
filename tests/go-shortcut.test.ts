@@ -36,6 +36,22 @@ test("Actions keeps its body empty and carries only its controls", async () => {
   assert.match(sent[0]!.title, /Actions · .*project/); assert.equal(sent[0]!.actions.length, 3);
 });
 
+test("Actions reads the latest context for its own thread at delivery time", async () => {
+  const sent: MessageSpec[] = [];
+  let usage = "Context 87% used · 413K / 475K";
+  const service = new GoShortcutService({
+    store: { getSessionLease: () => null, getSessionBindingById: () => null,
+      listPendingDecisions: async () => [], getAwaitingInputDecisionForSession: async () => null, getActiveSession: async () => session },
+    messageOperations: { sendMessageSpec: async (_source, spec) => { sent.push(spec); return null; } },
+    lastAssistantMessageByThread: new Map(), getSessionDirectory: () => "/project",
+    beforeActions: async () => { usage = "Context 10% used · 47.5K / 475K"; },
+    getContextUsage: thread => { assert.equal(thread, session.codexThreadId); return usage; }
+  });
+  await service.flush(session);
+  assert.deepEqual(sent[0]!.body, [{ type: "text", tone: "muted", text: "Context 10% used · 47.5K / 475K" }]);
+  assert.equal(sent[0]!.actions.length, 3);
+});
+
 test("go shortcut sends actions on the next timer tick and clears the assistant marker", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const sent: Array<{ chatId: string; message: MessageSpec; disableNotification?: boolean }> = [];

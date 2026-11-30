@@ -17,6 +17,22 @@ const { SessionCatalog } = await tsImport("../web/src/components/session-catalog
   typeof import("../web/src/components/session-catalog.tsx");
 const { ServiceNotices } = await tsImport("../web/src/components/service-notices.tsx", options) as
   typeof import("../web/src/components/service-notices.tsx");
+const { MessageView } = await tsImport("../web/src/components/message-view.tsx", options) as
+  typeof import("../web/src/components/message-view.tsx");
+
+test("Actions renders muted context above controls while retaining its compact heading behavior", () => {
+  const html = renderToStaticMarkup(createElement(MessageView, { item: { id: "actions", origin: "live",
+    message: { kind: "actions", title: "Actions · /project", actions: [],
+      body: [{ type: "text", tone: "muted", text: "Context 87% used · 413K / 475K" }] }
+  } }, createElement("button", null, "Go")));
+  assert.match(html, /class="plain-text message-meta">Context 87% used · 413K \/ 475K<\/p>/);
+  assert.ok(html.indexOf("Context 87%") < html.indexOf("<button>Go</button>"));
+  assert.doesNotMatch(html, /<h3>/);
+  const empty = renderToStaticMarkup(createElement(MessageView, { item: { id: "actions", origin: "live",
+    message: { kind: "actions", title: "Actions · /project", actions: [], body: [] }
+  } }, createElement("button", null, "Go")));
+  assert.doesNotMatch(empty, /message-body/);
+});
 
 test("service notices stay collapsed and share the existing safe message renderer", () => {
   assert.equal(renderToStaticMarkup(createElement(ServiceNotices, { notices: [] })), "");

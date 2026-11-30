@@ -14,6 +14,7 @@ export type GoShortcutServiceDependencies = {
   messageOperations: Pick<BridgeMessageOperations, "sendMessageSpec">;
   lastAssistantMessageByThread: Pick<Map<string, LastAssistantMessage>, "delete">;
   getSessionDirectory: (session: SessionRecord) => string;
+  getContextUsage?: (threadId: string) => string | null;
   beforeActions?: (session: SessionRecord, sourceId: string, canSend: () => Promise<boolean>, signal: AbortSignal) => Promise<unknown>;
   getActiveTurnId?: (threadId: string) => string | undefined;
   delayMs?: number;
@@ -165,9 +166,11 @@ export class GoShortcutService {
     await this.deps.beforeActions?.(session, chatId, eligible, controller.signal);
     if (!await eligible()) return;
 
+    const contextUsage = this.deps.getContextUsage?.(session.codexThreadId);
     const messageSpec: MessageSpec = createMessage({
       kind: "actions",
       session: { id: session.id, directory: this.deps.getSessionDirectory(session) },
+      body: contextUsage ? [{ type: "text", tone: "muted", text: contextUsage }] : [],
       actions: actionRow(
         userTextAction("go", "Go", "quick:go", "go"),
         userTextAction("next", "Next", "quick:next", "next"),

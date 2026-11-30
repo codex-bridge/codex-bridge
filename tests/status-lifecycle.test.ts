@@ -32,6 +32,33 @@ function fixture() {
     setEdit: (implementation: typeof edit) => { edit = implementation; } };
 }
 
+test("context-only changes use the Working interval and completion keeps the latest context", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 100_000 });
+  const f = fixture(); t.after(() => f.lifecycle.stop());
+  f.deps.getRefreshPolicy = () => telegramRefreshPolicy;
+  let context: string | null = null;
+  f.deps.getContextUsage = thread => { assert.equal(thread, session.codexThreadId); return context; };
+  await f.lifecycle.setSessionStatus(session, "Thinking");
+  assert.equal(f.sent[0]!.body.some(part => part.type === "text" && part.tone === "muted"), false);
+  context = "Context 87% used · 413K / 475K";
+  await f.lifecycle.refreshSessionStatus(session);
+  t.mock.timers.tick(29_999); await new Promise(setImmediate);
+  assert.equal(f.edits.length, 0);
+  context = "Context 90% used · 427.5K / 475K";
+  await f.lifecycle.refreshSessionStatus(session);
+  t.mock.timers.tick(1); await new Promise(setImmediate);
+  assert.deepEqual(f.edits[0]!.spec.body.at(-1), { type: "text", tone: "muted", text: context });
+  await f.lifecycle.refreshSessionStatus(session);
+  t.mock.timers.tick(30_000); await new Promise(setImmediate);
+  assert.equal(f.edits.length, 1, "unchanged usage does not create recurring edits");
+  context = "Context 10% used · 47.5K / 475K";
+  await f.lifecycle.refreshSessionStatus(session);
+  assert.equal(f.edits.length, 2);
+  context = "Context 11% used · 52K / 475K";
+  await f.lifecycle.clearSessionStatus(session);
+  assert.deepEqual(f.edits.at(-1)!.spec.body.at(-1), { type: "text", tone: "muted", text: context });
+});
+
 test("Telegram summary-only progress retains Working with a thirty-second change interval", async t => {
   t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 100_000 });
   const f = fixture(); t.after(() => f.lifecycle.stop());

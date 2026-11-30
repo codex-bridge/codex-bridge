@@ -17,19 +17,19 @@ export function MessageView({ item, children }: { item: TimelineItem; children?:
   const delivery = item.deliveryStatus ? deliveryLabels[item.deliveryStatus] : null;
   const showHeading = message.kind !== "user" || !!delivery;
   return <article className={`message message-${message.kind} message-role-${appearance}`} data-message-id={item.id} data-tone={tone}>
-    {message.kind !== "actions" && <>{showHeading && <header className="message-heading">
+    {message.kind !== "actions" && showHeading && <header className="message-heading">
       {message.kind !== "user" && <h3>{message.title}</h3>}
       {delivery && <span className="message-meta">{delivery}</span>}
     </header>}
-    <div className="message-body">{message.body.map((part, index) => {
+    {message.body.length > 0 && <div className="message-body">{message.body.map((part, index) => {
       switch (part.type) {
         case "markdown": return <Markdown key={index} text={part.text} />;
-        case "text": return <p className="plain-text" key={index}>{part.text}</p>;
+        case "text": return <p className={part.tone === "muted" ? "plain-text message-meta" : "plain-text"} key={index}>{part.text}</p>;
         case "code": return <pre key={index}><code>{part.text}</code></pre>;
         case "field": return <dl key={index}><dt>{part.label}</dt><dd>{part.value}</dd></dl>;
         case "heading": return <h4 key={index}>{part.text}</h4>;
       }
-    })}</div></>}
+    })}</div>}
     {children}
   </article>;
 }

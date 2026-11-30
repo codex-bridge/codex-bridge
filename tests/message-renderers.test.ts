@@ -25,6 +25,36 @@ const message = createEditedMessage({
   actions: actionRow(helpAction(), refreshAction("session-refresh:thread-1"))
 });
 
+test("muted metadata uses Slack context and Telegram footer without changing surrounding content", () => {
+  const spec = createMessage({
+    kind: "working", directory: "/project",
+    body: [
+      { type: "text", text: "Working · Thinking · 35s" },
+      { type: "text", tone: "muted", text: "Context 87% used · 413K / 475K" },
+      { type: "text", text: "<literal & text>" }
+    ]
+  });
+  const blocks = renderSlackMessageSpec("slack:T:C:1", spec, null);
+  assert.deepEqual(blocks.map(block => block.type), ["markdown", "context", "markdown"]);
+  assert.deepEqual(blocks[1], { type: "context", elements: [{ type: "plain_text", text: "Context 87% used · 413K / 475K", emoji: false }] });
+  const telegram = renderTelegramMessageSpec(spec);
+  assert.match(telegram.markdown, /<footer>Context 87% used · 413K \/ 475K<\/footer>/);
+  assert.match(telegram.markdown, /&lt;literal &amp; text&gt;/);
+  assert.match(telegram.html, /Context 87% used · 413K \/ 475K/);
+});
+
+test("chunking preserves muted metadata and keeps Actions controls on the last chunk", () => {
+  const spec = createMessage({ kind: "actions", directory: "/project",
+    body: [{ type: "text", tone: "muted", text: "Context 87% used · 413K / 475K ".repeat(20) }],
+    actions: [helpAction()] });
+  for (const chunks of [renderSlackMessageSpecChunks(spec, 200), renderTelegramMessageSpecChunks(spec, 200).map(chunk => chunk.spec)]) {
+    assert.ok(chunks.length > 1);
+    assert.ok(chunks.every(chunk => chunk.body.every(part => part.type === "text" && part.tone === "muted")));
+    assert.ok(chunks.slice(0, -1).every(chunk => chunk.actions.length === 0));
+    assert.equal(chunks.at(-1)!.actions.length, 1);
+  }
+});
+
 test("Codex update has the same concise content on Slack and Telegram", () => {
   const update = createMessage({
     kind: "version-update",

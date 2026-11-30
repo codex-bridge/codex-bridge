@@ -36,7 +36,8 @@ function sanitize(item: unknown): TimelineItem | null {
       body.push({ type: "field", label: part.label.slice(0, 200), value: part.value.slice(0, 12000) });
       length += part.label.length + part.value.length;
     } else if (["text", "markdown", "code", "heading"].includes(part.type) && "text" in part && typeof part.text === "string") {
-      body.push({ type: part.type as "text" | "markdown" | "code" | "heading", text: part.text.slice(0, 12000) });
+      body.push({ type: part.type as "text" | "markdown" | "code" | "heading", text: part.text.slice(0, 12000),
+        ...(part.type === "text" && part.tone === "muted" ? { tone: "muted" as const } : {}) });
       length += part.text.length;
     }
     if (length > 24000) return null;

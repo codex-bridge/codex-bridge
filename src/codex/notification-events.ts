@@ -79,6 +79,8 @@ export function extractContextUsedTokens(
   tokenUsage: Record<string, unknown> | null
 ): number | null {
   return firstNumber(
+    // `total` accumulates requests; only `last` describes the current context footprint.
+    asRecord(tokenUsage?.last)?.totalTokens,
     result?.contextUsedTokens,
     result?.usedTokens,
     thread?.contextUsedTokens,
@@ -96,6 +98,7 @@ export function extractContextMaxTokens(
   tokenUsage: Record<string, unknown> | null
 ): number | null {
   return firstNumber(
+    tokenUsage?.modelContextWindow,
     result?.contextMaxTokens,
     result?.maxTokens,
     thread?.contextMaxTokens,

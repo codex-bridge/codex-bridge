@@ -12,7 +12,7 @@ import { formatElapsed } from "./formatters.js";
 import type { BridgeMessageOptions, MessageRefreshPolicy } from "../transport.js";
 import { WorkingWindow, type WorkingUpdate } from "./working-window.js";
 
-type StatusEntry = { messageId: string; text: string };
+type StatusEntry = { messageId: string; text: string; contextUsage?: string | null };
 type StatusGeneration = { initialSendUncertain?: boolean };
 type StatusPreparationEntry = { canSend: () => Promise<boolean> };
 export type StatusPreparation = { finish: (started: boolean) => void };
@@ -39,6 +39,7 @@ export type StatusLifecycleDependencies = {
   sendMessageSpec: (chatId: string, messageSpec: MessageSpec, options?: BridgeMessageOptions) => Promise<{ message_id: string } | null>;
   editMessageSpec: (chatId: string, messageId: string, messageSpec: MessageSpec, options?: BridgeMessageOptions) => Promise<boolean>;
   getSessionDirectory: (session: SessionRecord) => string;
+  getContextUsage?: (threadId: string) => string | null;
   isCompactStatusUpdate: (update: AppServerStatusUpdate) => boolean;
   notifyCompactStarted: (session: SessionRecord, source: "runtime") => Promise<void>;
   clearTypingState: (sessionId: string) => void;
@@ -93,7 +94,9 @@ export class StatusLifecycleService {
   async refreshSessionStatus(session: SessionRecord): Promise<void> {
     if (!this.deps.statusMessageBySession.has(session.id)) return;
     const queueCount = await this.deps.store.countPendingQueuedSubmissions(session.codexThreadId);
-    if (!this.deps.statusMessageBySession.has(session.id) || this.queueCountBySession.get(session.id) === queueCount) return;
+    const existing = this.deps.statusMessageBySession.get(session.id);
+    const contextUsage = this.deps.getContextUsage?.(session.codexThreadId) ?? null;
+    if (!existing || this.queueCountBySession.get(session.id) === queueCount && (existing.contextUsage ?? null) === contextUsage) return;
     this.pendingEdits.add(session.id);
     // A pending latest-state refresh already re-reads the queue count. Do not
     // replace its new label with the older label currently displayed on the card.
@@ -175,7 +178,9 @@ export class StatusLifecycleService {
       const detailChanged = detail !== previousDetail;
       const lastEditAt = this.deps.statusLastEditAtBySession.get(session.id) ?? 0;
       const existing = this.deps.statusMessageBySession.get(session.id);
+      const contextUsage = this.deps.getContextUsage?.(session.codexThreadId) ?? null;
       if (!existing && generation.initialSendUncertain) return;
+      if (existing && (existing.contextUsage ?? null) !== contextUsage) this.pendingEdits.add(session.id);
       if (existing && (labelChanged || detailChanged || observed)) this.pendingEdits.add(session.id);
       const interval = refreshPolicy?.workingIntervalMs ?? 30_000;
       const nextEditAt = Math.max(lastEditAt + interval, this.retryNotBefore.get(session.id) ?? 0);
@@ -201,7 +206,7 @@ export class StatusLifecycleService {
 
       const queueCount = await this.deps.store.countPendingQueuedSubmissions(session.codexThreadId);
       const revision = window.revision;
-      const messageSpec = this.createSessionStatusMessageSpec(session, label, startedAt, now, detail, queueCount, false, existing ? window.summary() : "");
+      const messageSpec = this.createSessionStatusMessageSpec(session, label, startedAt, now, detail, queueCount, false, existing ? window.summary() : "", contextUsage);
       const text = renderLegacyMessage(messageSpec);
       if (existing?.text === text && !this.pendingEdits.has(session.id)) return;
 
@@ -227,7 +232,7 @@ export class StatusLifecycleService {
           return;
         }
         if (result === "synced") {
-          this.rememberStatus(session.id, existing.messageId, text, label, queueCount);
+          this.rememberStatus(session.id, existing.messageId, text, label, queueCount, contextUsage);
           window.acknowledge(revision);
           return;
         }
@@ -252,7 +257,7 @@ export class StatusLifecycleService {
             return allowed;
           } });
         if (sent) {
-          this.rememberStatus(session.id, sent.message_id, text, label, queueCount);
+          this.rememberStatus(session.id, sent.message_id, text, label, queueCount, contextUsage);
           window.acknowledge(revision);
         }
         else if (!skipped) generation.initialSendUncertain = true;
@@ -338,7 +343,8 @@ export class StatusLifecycleService {
     detail: string,
     queueCount: number,
     terminal = false,
-    recent = ""
+    recent = "",
+    contextUsage = this.deps.getContextUsage?.(session.codexThreadId) ?? null
   ): MessageSpec {
     const stage = label.trim() || "Working";
     return createMessage({
@@ -349,7 +355,8 @@ export class StatusLifecycleService {
         { type: "text", text: `Working · ${stage} · ${formatElapsed(now - startedAt)}` },
         ...(recent ? [{ type: "text" as const, text: `Recent: ${recent}` }] : []),
         ...(detail ? [{ type: "text" as const, text: detail }] : []),
-        ...(queueCount > 0 ? [{ type: "text" as const, text: `Queued: ${queueCount}` }] : [])
+        ...(queueCount > 0 ? [{ type: "text" as const, text: `Queued: ${queueCount}` }] : []),
+        ...(contextUsage ? [{ type: "text" as const, tone: "muted" as const, text: contextUsage }] : [])
       ],
       actions: terminal || this.preparations.has(session.id)
         ? []
@@ -362,11 +369,11 @@ export class StatusLifecycleService {
     await this.updateSessionStatus(session, { canRefresh, admissionSignal: signal });
   }
 
-  private rememberStatus(sessionId: string, messageId: string, text: string, label: string, queueCount: number): void {
+  private rememberStatus(sessionId: string, messageId: string, text: string, label: string, queueCount: number, contextUsage: string | null): void {
     this.retryNotBefore.delete(sessionId);
     this.pendingEdits.delete(sessionId);
     this.queueCountBySession.set(sessionId, queueCount);
-    this.deps.statusMessageBySession.set(sessionId, { messageId, text });
+    this.deps.statusMessageBySession.set(sessionId, { messageId, text, contextUsage });
     this.deps.statusLabelBySession.set(sessionId, label);
     this.deps.statusLastEditAtBySession.set(sessionId, Date.now());
   }

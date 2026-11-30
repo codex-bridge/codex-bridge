@@ -43,7 +43,7 @@ export type SessionContext = {
 };
 
 export type MessageBodyPart =
-  | { type: "text"; text: string }
+  | { type: "text"; text: string; tone?: "muted" }
   | { type: "markdown"; text: string }
   | { type: "code"; text: string }
   | { type: "field"; label: string; value: string }

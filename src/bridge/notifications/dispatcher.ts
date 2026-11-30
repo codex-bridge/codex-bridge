@@ -147,7 +147,7 @@ export class NotificationDispatcher {
 
     const tokenUsageEvent = extractTokenUsageEvent(notification);
     if (tokenUsageEvent) {
-      this.deps.notificationAuxiliaryService.rememberTokenUsage(tokenUsageEvent);
+      await this.deps.notificationAuxiliaryService.rememberTokenUsage(tokenUsageEvent);
     }
 
     const compactedEvent = extractThreadCompactedEvent(notification);

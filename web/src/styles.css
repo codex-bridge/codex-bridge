@@ -127,6 +127,7 @@ button { cursor: pointer; }
 .message-role-activity h3 { font-family: var(--font-body); font-size: var(--text-sm); font-weight: 600; }
 .message-role-activity[data-tone="error"] h3 { color: var(--color-error); }
 .message-body { display: grid; gap: var(--space-xs); max-width: 75ch; }
+.message-role-actions .message-body { flex-basis: 100%; max-width: 100%; }
 .message-role-assistant .message-body { max-width: 72ch; color: var(--color-ink-soft); line-height: 1.65; }
 .message-role-user .message-body { max-width: 72ch; }
 .message-role-user .info-hint-content { right: 0; left: auto; }

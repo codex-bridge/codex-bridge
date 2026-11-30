@@ -95,7 +95,7 @@ function findLargestFittingLength(
 
 function bodyPartWithText(part: MessageBodyPart, text: string): MessageBodyPart {
   if (part.type === "field") return { type: "field", label: part.label, value: text };
-  return { type: part.type, text };
+  return { ...part, text };
 }
 
 function chooseTextBreak(text: string, maxLength: number): number {

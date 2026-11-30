@@ -9,6 +9,16 @@ function storage() {
 }
 const item = (text: string, kind: "codex" | "progress" = "codex"): TimelineItem => ({ id: text, origin: "live",
   message: { title: "Run", kind, actions: [{ id: "secret", label: "x", callback: "private-token" }], body: [{ type: "text", text }] } });
+
+test("cache restores muted context metadata without retaining controls", () => {
+  const cache = new LocalTimelineCache(storage());
+  const message = item("context");
+  message.message.kind = "working";
+  message.message.body = [{ type: "text", tone: "muted", text: "Context 87% used · 413K / 475K" }];
+  cache.save("thread", "session", [message]);
+  assert.deepEqual(cache.load("thread", "session")[0]!.message.body, message.message.body);
+  assert.deepEqual(cache.load("thread", "session")[0]!.message.actions, []);
+});
 test("local cache persists bounded historical text, never callbacks, decisions or ambiguous sends", () => {
   const s = storage(), cache = new LocalTimelineCache(s);
   cache.save("a", "session-a", [item("good"), { ...item("pending"), deliveryStatus: "sending" }, { ...item("unknown"), deliveryStatus: "unknown" },

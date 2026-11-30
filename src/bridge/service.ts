@@ -421,6 +421,7 @@ export class BridgeService {
       sendMessageSpec: (sourceId, spec, options) => this.messageOperations.sendMessageSpec(sourceId, spec, options)
     });
     this.goShortcutService = new GoShortcutService({
+      getContextUsage: thread => this.tokenUsageTracker.formatContextUsage(thread),
       store,
       messageOperations: this.messageOperations,
       getActiveTurnId: thread => state.inFlightTurnIdByThread.get(thread),
@@ -439,6 +440,7 @@ export class BridgeService {
         this.messageOperations.sendTelegramTextChunksAndGetLastMessage(chatId, chunks, options)
     });
     this.statusLifecycleService = new StatusLifecycleService({
+      getContextUsage: thread => this.tokenUsageTracker.formatContextUsage(thread),
       getRefreshPolicy: source => this.messageSender.requireTransport(source).refreshPolicy,
       waitForBackgroundRefresh: (source, session, signal) => this.messageSender.requireTransport(source).waitForBackgroundRefresh?.(source, session, signal) ?? Promise.resolve(!signal.aborted),
       isThreadBusy: threadId => this.notificationQueue.hasPending(threadId),

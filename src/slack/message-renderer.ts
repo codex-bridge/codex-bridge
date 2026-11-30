@@ -14,12 +14,29 @@ export function renderSlackMessageSpec(
   spec: MessageSpec,
   callbackSecret: string | null
 ): KnownBlock[] {
-  const blocks: KnownBlock[] = spec.presentation === "activity" ? renderActivity(spec) : [{
-    type: "markdown",
-    ...(spec.surface ? { block_id: slackSurfaceBlockId(spec.surface) } : {}),
-    text: truncateSlackMarkdown(renderMessageText(spec))
-  }];
+  const blocks: KnownBlock[] = spec.presentation === "activity" ? renderActivity(spec) : renderStandard(spec);
   blocks.push(...renderActions(chatId, spec.actions, callbackSecret, spec.title));
+  return blocks;
+}
+
+function renderStandard(spec: MessageSpec): KnownBlock[] {
+  const blocks: KnownBlock[] = [];
+  let text = `**${escapeSlackMarkdown(spec.title)}**`;
+  const flush = () => {
+    if (text) blocks.push({ type: "markdown", text: truncateSlackMarkdown(text) });
+    text = "";
+  };
+  for (const part of spec.body) {
+    if (part.type === "text" && part.tone === "muted") {
+      flush();
+      blocks.push(...renderContextText(part.text));
+    } else {
+      const rendered = renderBodyPart(part);
+      if (rendered) text += `${text ? "\n" : ""}${rendered}`;
+    }
+  }
+  flush();
+  if (spec.surface && blocks[0]) blocks[0].block_id = slackSurfaceBlockId(spec.surface);
   return blocks;
 }
 
