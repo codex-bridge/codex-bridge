@@ -60,6 +60,13 @@ export class NotificationTurnService {
     const recoveryContinues = await this.deps.handleRecoveryTaskComplete(session);
     const hadAssistantOutput = this.deps.assistantOutputByThread.get(statusUpdate.threadId) === true;
     const hadError = this.deps.errorSeenByThread.get(statusUpdate.threadId) === true;
+    const compactionOnly = statusUpdate.activity === "contextCompaction";
+    const offerActions = hadAssistantOutput || hadError || compactionOnly;
+    logger.info("bridge.turn.settled", {
+      threadId: statusUpdate.threadId, turnId: terminalTurnId ?? null,
+      terminalState: terminalState ?? null, compactionOnly, hadAssistantOutput, hadError,
+      recoveryContinues, actionsRequested: !recoveryContinues && offerActions
+    });
     this.deps.assistantOutputByThread.delete(statusUpdate.threadId);
     this.deps.errorSeenByThread.delete(statusUpdate.threadId);
     if (!recoveryContinues) {
@@ -72,7 +79,7 @@ export class NotificationTurnService {
           terminal: terminalState ?? (hadError ? "failed" : "completed"),
           ...(progressTurnId ? { turnId: progressTurnId } : {})
         });
-        if (hadAssistantOutput || hadError) this.deps.scheduleGoShortcut(session, {
+        if (offerActions) this.deps.scheduleGoShortcut(session, {
           ...(progressTurnId ? { turnId: progressTurnId } : {}), ...(canSendActions ? { canSend: canSendActions } : {})
         });
       } finally {

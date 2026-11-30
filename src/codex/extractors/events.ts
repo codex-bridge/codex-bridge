@@ -179,6 +179,7 @@ export function extractNotificationThreadId(notification: AppServerNotification)
 
 export function extractThreadCompactedEvent(notification: AppServerNotification): {
   threadId: string;
+  turnId?: string;
 } | null {
   if (notification.method === "thread/compacted") {
     const threadId = extractNotificationThreadId(notification);
@@ -204,5 +205,6 @@ export function extractThreadCompactedEvent(notification: AppServerNotification)
     item?.conversationId,
     item?.sessionId
   );
-  return threadId ? { threadId } : null;
+  const turnId = firstString(params?.turnId);
+  return threadId ? { threadId, ...(turnId ? { turnId } : {}) } : null;
 }

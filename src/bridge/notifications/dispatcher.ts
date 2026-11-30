@@ -27,6 +27,7 @@ import type { ProgressDeliveryOptions } from "../progress/normalizer.js";
 import type { NotificationDeliveryOptions } from "./delivery-effect.js";
 import { canDeliverSession } from "./delivery-target.js";
 import { ReasoningSummaryTracker } from "../../codex/reasoning-summary.js";
+import { TurnActivityTracker } from "../../codex/turn-activity.js";
 
 export type NotificationDispatcherDependencies = {
   notices: NotificationNoticeService;
@@ -44,12 +45,14 @@ export type NotificationDispatcherDependencies = {
 
 export class NotificationDispatcher {
   private readonly reasoningSummaries = new ReasoningSummaryTracker();
+  private readonly turnActivities = new TurnActivityTracker();
 
   constructor(private readonly deps: NotificationDispatcherDependencies) {}
 
   async handle(notification: AppServerNotification, delivery: NotificationDeliveryOptions = {}): Promise<void> {
     if (notification.method === "bridge/connection/lost") {
       this.reasoningSummaries.reset();
+      this.turnActivities.clear();
       if ((notification.params as { expected?: boolean } | undefined)?.expected !== false) return;
       for (const route of this.deps.store.listActiveTurnRoutes()) {
         const session = await this.deps.store.getSessionById(route.sessionId);
@@ -89,6 +92,7 @@ export class NotificationDispatcher {
       return;
     }
 
+    const compactionOnly = this.turnActivities.observe(notification);
     const turnLifecycle = extractTurnLifecycleEvent(notification);
     if (turnLifecycle) {
       if (turnLifecycle.kind === "completed") this.reasoningSummaries.reset(turnLifecycle.threadId, turnLifecycle.turnId);
@@ -105,6 +109,10 @@ export class NotificationDispatcher {
       await this.deps.notificationTurnService.handleTurnLifecycle(turnLifecycle);
     }
     const statusUpdate = extractStatusUpdate(notification);
+    if (statusUpdate?.kind === "clear" && compactionOnly) {
+      statusUpdate.activity = "contextCompaction";
+      statusUpdate.label = "Compacted";
+    }
     if (statusUpdate) {
       await this.deps.notificationTurnService.handleStatusUpdate(
         statusUpdate,
@@ -152,7 +160,7 @@ export class NotificationDispatcher {
 
     const compactedEvent = extractThreadCompactedEvent(notification);
     if (compactedEvent) {
-      await this.deps.notificationRecoveryService.handleCompacted(compactedEvent.threadId);
+      await this.deps.notificationRecoveryService.handleCompacted(compactedEvent.threadId, compactedEvent.turnId);
       return;
     }
 

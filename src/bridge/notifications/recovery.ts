@@ -52,7 +52,8 @@ export class NotificationRecoveryService {
     }
   }
 
-  async handleCompacted(threadId: string): Promise<void> {
+  async handleCompacted(threadId: string, turnId?: string): Promise<void> {
+    if (turnId && this.isStaleTurn(threadId, turnId)) return;
     logger.info("bridge.notification.thread_compacted", { threadId });
     const session = await this.deps.resolveNotificationSession(threadId);
     if (!session) return;

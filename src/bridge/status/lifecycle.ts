@@ -107,7 +107,7 @@ export class StatusLifecycleService {
   async applyStatusUpdate(session: SessionRecord, update: AppServerStatusUpdate, canRefresh?: () => boolean): Promise<void> {
     if (update.kind === "clear") {
       this.deps.clearTypingState(session.id);
-      await this.clearSessionStatus(session);
+      await this.clearSessionStatus(session, update.label ?? "Done");
       return;
     }
 

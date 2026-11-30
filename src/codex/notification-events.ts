@@ -431,6 +431,6 @@ export function extractErrorEvent(notification: AppServerNotification): AppServe
   };
 }
 
-export function extractThreadCompactedEvent(notification: AppServerNotification): { threadId: string } | null {
+export function extractThreadCompactedEvent(notification: AppServerNotification): { threadId: string; turnId?: string } | null {
   return extractCompactedThread(notification);
 }
