@@ -610,6 +610,7 @@ export class BridgeService {
       sendLongSpec: (sourceId, spec) => this.messageOperations.sendLongSpec(sourceId, spec)
     });
     this.notificationAuxiliaryService = new NotificationAuxiliaryService({
+      isApprovalPending: (id) => codexClient.isApprovalPending?.(id) ?? true,
       appendWorkflowMessage: (session, operation, context) => this.progressService.appendWorkflowMessage(session, operation, context),
       store,
       clearDecisionMessageActions: (decision) => this.decisionDelivery.clearDecisionMessageActions(decision),
@@ -1570,6 +1571,7 @@ export class BridgeService {
   }
 
   private async reconcileRecoveredTurnState(): Promise<void> {
+    await this.notificationAuxiliaryService.reconcileClosedRequests();
     if (this.codexClient.isSharedDaemon?.()) {
       const threads: Array<{ threadId: string; turnId?: string }> = [];
       const phases = new Map(this.store.listActiveProgressPhaseMessages().map(phase => [phase.codexThreadId, phase]));

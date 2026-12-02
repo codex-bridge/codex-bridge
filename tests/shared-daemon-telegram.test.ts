@@ -73,7 +73,7 @@ async function fixture(t: TestContext) {
     return calls.filter(call => call.method === "sendRichMessage" && (call.args[1] as { markdown: string }).markdown.includes(text));
   }
   return { store, client, service, turns, resumes, calls, responses, bind, sent,
-    send: (event: unknown) => peer!.send(event), beforeResume: (fn: typeof beforeResume) => { beforeResume = fn; } };
+    send: (event: unknown) => peer!.send(event), disconnect: () => peer!.disconnect(), beforeResume: (fn: typeof beforeResume) => { beforeResume = fn; } };
 }
 
 function completed(threadId: string, turnId: string) {
@@ -189,4 +189,41 @@ test("externally resolved approvals clear Telegram controls and MCP wording does
   assert.equal(f.sent("MCP request resolved.").length, 1);
   assert.equal(f.sent("accepted by the server").length, 0);
   assert.equal(f.responses.length, 0, "Bridge never answers an approval already resolved by another subscriber");
+});
+
+
+test("shared startup expires saved connection-local approvals before restoring the active turn", unix, async t => {
+  const f = await fixture(t);
+  const session = await f.bind(topicA, "startup-approval");
+  f.turns.set(session.codexThreadId, [{ id: "saved-turn", status: "inProgress", items: [] }]);
+  const saved = await f.store.createOrReplacePendingDecision({ sessionId: session.id, telegramChatId: topicA,
+    approvalId: "previous-process-token", kind: "item/commandExecution/requestApproval", title: "Old request", summary: "pwd", requiresUserInput: false });
+  await f.service.bootstrap();
+  await until(() => Boolean(f.store.getActiveTurnRoute(session.codexThreadId)));
+  assert.equal((await f.store.getDecision(saved.id))?.state, "stale");
+  assert.equal((await f.store.listOpenDecisions(session.id)).length, 0);
+});
+
+test("shared socket recovery expires the lost token, preserves a replayed request, then allows Actions", unix, async t => {
+  const f = await fixture(t);
+  const session = await f.bind(topicB, "socket-approval");
+  f.turns.set(session.codexThreadId, [{ id: "turn-socket-approval", status: "inProgress", items: [] }]);
+  await f.service.bootstrap();
+  const approval = { id: "replayed", method: "item/commandExecution/requestApproval", params: {
+    threadId: session.codexThreadId, turnId: "turn-socket-approval", itemId: "command", command: "pwd" } };
+  f.send(approval);
+  await until(async () => (await f.store.listPendingDecisions(session.id)).length === 1);
+  const old = (await f.store.listPendingDecisions(session.id))[0]!;
+  f.beforeResume(peer => peer.send(approval));
+  f.disconnect();
+  await until(async () => (await f.store.getDecision(old.id))?.state === "stale");
+  await until(async () => (await f.store.listPendingDecisions(session.id)).some(d => d.id !== old.id));
+  const current = (await f.store.listPendingDecisions(session.id))[0]!;
+  assert.notEqual(current.approvalId, old.approvalId);
+  assert.equal(f.client.isApprovalPending(current.approvalId), true);
+  f.send({ method: "serverRequest/resolved", params: { threadId: session.codexThreadId, requestId: "replayed" } });
+  f.send(message(session.codexThreadId, "Recovered approval completed"));
+  f.send(completed(session.codexThreadId, "turn-socket-approval"));
+  await until(async () => (await f.store.listOpenDecisions(session.id)).length === 0 && f.calls.some(call =>
+    call.method === "sendRichMessage" && JSON.stringify(call.args[2]).includes('"text":"Go"')));
 });

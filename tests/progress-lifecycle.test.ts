@@ -169,7 +169,7 @@ test("only unexpected Bridge connection loss records an owned failure for an act
       notificationTurnService: {} as never,
       notificationRecoveryService: {} as never,
       notificationMessageService: {} as never,
-      notificationAuxiliaryService: {} as never,
+      notificationAuxiliaryService: { reconcileClosedRequests: async () => {} } as never,
       resolveNotificationSession: async () => session,
       sendProgressMessage: async () => {},
       recordBridgeConnectionFailure: async (_session, threadId, turnId) => {

@@ -117,9 +117,10 @@ export class DecisionRepository {
       .map(asDecisionRecord);
   }
 
-  async listOpen(sessionId: string): Promise<DecisionRecord[]> {
+  async listOpen(sessionId?: string): Promise<DecisionRecord[]> {
     return this.db.select().from(decisionsTable)
-      .where(and(eq(decisionsTable.sessionId, sessionId), inArray(decisionsTable.state, ["pending", "awaitingInput"])))
+      .where(and(sessionId === undefined ? undefined : eq(decisionsTable.sessionId, sessionId),
+        inArray(decisionsTable.state, ["pending", "awaitingInput"])))
       .orderBy(desc(decisionsTable.createdAt)).all().map(asDecisionRecord);
   }
 

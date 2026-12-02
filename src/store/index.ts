@@ -573,7 +573,7 @@ export class BridgeStore {
     return this.decisionRepository.listPending(sessionId);
   }
 
-  async listOpenDecisions(sessionId: string): Promise<DecisionRecord[]> {
+  async listOpenDecisions(sessionId?: string): Promise<DecisionRecord[]> {
     return this.decisionRepository.listOpen(sessionId);
   }
 

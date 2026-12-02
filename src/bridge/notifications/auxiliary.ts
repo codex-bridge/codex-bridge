@@ -15,6 +15,7 @@ import type { WorkflowAppend } from "../progress/workflow-sequence.js";
 export type NotificationAuxiliaryDependencies = {
   appendWorkflowMessage: WorkflowAppend;
   store: BridgeStore;
+  isApprovalPending: (requestId: string) => boolean;
   statusRuntimeState: Pick<StatusRuntimeState, "statusMessageBySession">;
   modelRuntimeEventByThread: Map<string, Omit<AppServerModelRuntimeEvent, "threadId"> & { updatedAt: number }>;
   tokenUsageTracker: Pick<TokenUsageTracker, "remember">;
@@ -31,6 +32,19 @@ export type NotificationAuxiliaryDependencies = {
 
 export class NotificationAuxiliaryService {
   constructor(private readonly deps: NotificationAuxiliaryDependencies) {}
+
+  /** Local tokens belong to a connection; expiring them never answers an upstream request. */
+  async reconcileClosedRequests(): Promise<void> {
+    const sessions = new Set<string>();
+    for (const decision of await this.deps.store.listOpenDecisions()) {
+      if (this.deps.isApprovalPending(decision.approvalId)) continue;
+      const stale = await this.deps.store.resolveDecision(decision.id, "stale");
+      if (!stale) continue;
+      await this.deps.clearDecisionMessageActions(stale);
+      sessions.add(decision.sessionId);
+    }
+    for (const sessionId of sessions) await this.deps.syncBatchDecisionMessageForSessionId(sessionId);
+  }
 
   async handleQueueChanged(threadId: string): Promise<void> {
     const session = await this.deps.resolveNotificationSession(threadId);

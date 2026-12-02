@@ -51,6 +51,10 @@ export class NotificationDispatcher {
   constructor(private readonly deps: NotificationDispatcherDependencies) {}
 
   async handle(notification: AppServerNotification, delivery: NotificationDeliveryOptions = {}): Promise<void> {
+    if (notification.method === "bridge/runtime/reconnected") {
+      await this.deps.notificationAuxiliaryService.reconcileClosedRequests();
+      return;
+    }
     if (notification.method === "bridge/shared/recoveryFailed") {
       await this.deps.notificationMessageService.handleSharedRecoveryFailure(notification.params);
       return;
@@ -72,6 +76,7 @@ export class NotificationDispatcher {
       return;
     }
     if (notification.method === "bridge/connection/lost") {
+      await this.deps.notificationAuxiliaryService.reconcileClosedRequests();
       this.reasoningSummaries.reset();
       this.turnActivities.clear();
       const lost = notification.params as { expected?: boolean; taskMayContinue?: boolean } | undefined;

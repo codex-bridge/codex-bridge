@@ -94,7 +94,6 @@ export class NotificationListener {
             this.deps.setRuntimeState("connecting");
             this.deps.setRuntimeState("connected");
           }
-          return;
         }
         if (notification.method === "bridge/auth/reconnected") {
           this.previewBacklog.reset();

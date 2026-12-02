@@ -30,7 +30,7 @@ test("progress and bridge failures reach owned Web sessions without selecting th
   let failures = 0;
   const dispatcher = new NotificationDispatcher({ store, sessionMenuSnapshots: { clear: () => {} },
     notificationTurnService: { handleStatusUpdate: async () => {}, handleTurnLifecycle: async () => {} } as never,
-    notificationRecoveryService: {} as never, notificationMessageService: {} as never, notificationAuxiliaryService: {} as never,
+    notificationRecoveryService: {} as never, notificationMessageService: {} as never, notificationAuxiliaryService: { reconcileClosedRequests: async () => {} } as never,
     resolveNotificationSession: async () => (await store.getSessionById(session.id))!,
     sendProgressMessage: async () => { progress++; }, recordBridgeConnectionFailure: async () => { failures++; return true; } });
   const event = { method: "item/started", params: { threadId: "progress", turnId: "turn",

@@ -383,7 +383,8 @@ default. Core interactions include:
 - server-initiated approval and MCP elicitation requests.
 
 `CODEX_TRANSPORT=shared-daemon` is an experimental local alternative to stdio,
-validated against Codex 0.172.0 on macOS. The transport factory keeps JSON-RPC
+validated with isolated Codex 0.172.0 probes and dedicated macOS Web/CLI tests
+against daemon 0.173.0 with CLI 0.172.0. The transport factory keeps JSON-RPC
 initialization, requests, errors and notifications shared; stdio owns its child,
 while shared-daemon connects over WebSocket to an existing private Unix socket.
 The existing generic `websocket` option is still unimplemented and fails explicitly.
@@ -405,7 +406,12 @@ chat binding. Native `clientId` identifies Bridge's own user-input echoes. Other
 clients' user messages and assistant replies can be displayed; external attachment
 inputs currently appear as placeholders rather than downloaded media. Ordinary
 approvals can be answered by another subscriber; `serverRequest/resolved` retires
-the Bridge token and controls. Required-human checkpoints keep their capability
+the Bridge token and controls. Startup and connection recovery expire persisted
+requests whose local tokens no longer exist; upstream replay creates a fresh
+actionable request rather than retaining stale blockers. This does not answer
+or cancel the upstream request. Automatic review may resolve safe commands
+without human UI; use a dedicated test turn with `approvalsReviewer: "user"` to
+verify manual approval interactions. Required-human checkpoints keep their capability
 restrictions, and App-only user verification is left to the App. An unmapped
 shared request is never automatically canceled or accepted just to clear it.
 
