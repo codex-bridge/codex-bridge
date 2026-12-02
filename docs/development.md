@@ -382,9 +382,49 @@ default. Core interactions include:
 - streamed thread, turn, item, and account notifications;
 - server-initiated approval and MCP elicitation requests.
 
-WebSocket transport is optional and follows the Codex App Server's current
-experimental status. Keep non-loopback transport behind the authentication and
-TLS controls documented by OpenAI.
+`CODEX_TRANSPORT=shared-daemon` is an experimental local alternative to stdio,
+validated against Codex 0.172.0 on macOS. The transport factory keeps JSON-RPC
+initialization, requests, errors and notifications shared; stdio owns its child,
+while shared-daemon connects over WebSocket to an existing private Unix socket.
+The existing generic `websocket` option is still unimplemented and fails explicitly.
+
+Use `CODEX_DAEMON_SOCKET` only to select an explicit local socket. Otherwise Bridge
+runs the selected `CODEX_APP_SERVER_CMD app-server daemon version` to discover the
+running instance. Bridge never starts, stops or upgrades that daemon, never falls
+back to a separate writer, and rejects mismatched `CODEX_HOME`. The socket must
+belong to the current user in a private directory. Windows remains stdio-only.
+`CODEX_APP_SERVER_ARGS` is for stdio; leave it unset in shared mode.
+
+The daemon already has its startup environment. Bridge does not inject its Codex
+home `.env` into a running daemon. Auth/provider socket reconnection does not reload
+that environment. Per-turn effective config is still read normally; an observed
+provider mismatch is reported, not repaired by restarting the shared service.
+
+Shared mode mirrors activity for subscribed sessions through the existing active
+chat binding. Native `clientId` identifies Bridge's own user-input echoes. Other
+clients' user messages and assistant replies can be displayed; external attachment
+inputs currently appear as placeholders rather than downloaded media. Ordinary
+approvals can be answered by another subscriber; `serverRequest/resolved` retires
+the Bridge token and controls. Required-human checkpoints keep their capability
+restrictions, and App-only user verification is left to the App. An unmapped
+shared request is never automatically canceled or accepted just to clear it.
+
+A dropped shared connection does not establish task failure. Reconnection uses
+bounded backoff, re-subscribes only this client's desired threads, restores up to
+five conversation items from the three most recent turns plus the latest runtime
+state, and merges buffered live events by native identity. It does not replay
+process statistics or retry writes with unknown outcomes. Pending approvals may
+be replayed by Codex with new local tokens. One unavailable subscription does not
+block others; its recovery notice is sent once per changed error to the valid
+binding. This is bounded catch-up, not an exactly-once or gapless event log.
+Subscription intent and dedupe caches are in memory; after a full Bridge process
+restart, select/rejoin the session again. Existing three-platform ownership rules
+remain local to Bridge and cannot enforce an atomic exclusive lease against CLI.
+
+A newly created external session can still have no rollout before its first turn;
+Codex may reject `thread/resume` with `no rollout found` until history exists.
+Preserve that upstream error rather than guessing a writer state or force-loading
+it. Use a dedicated session for integration testing before changing production.
 
 ## Quiet MCP connection state
 

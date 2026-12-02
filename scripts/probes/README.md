@@ -64,3 +64,16 @@ Consecutive same-type observations may replace the active preview and are summar
 Only real thread/turn identities authorize task activity delivery. Null-turn Hook events describe session/connection work and are not attached to an invented task. Missing starts or completions are not synthesized. Direct-child activity retains the existing bounded subagent-summary policy; this does not add a second child timeline. Hook public status and warning/error/stop entries are shown, while context/feedback, raw plan deltas, `functionCallOutput`, `hookPrompt`, and telemetry remain internal. Automated approval Review uses a weak activity card with the reported status/rationale and never submits user consent or automatically changes approval policy.
 
 New activity data is stored in the existing aggregate JSON and phase-kind text column; no schema migration is required. Older records remain readable. The isolated fixture accepts `activities` and runs the actual progress service against in-memory storage, including an interleaved late Hook completion. Synthetic regression and browser fixtures verify Bridge behavior; real remote provider/Hook sequences remain subject to upstream reporting and later use validation.
+
+## Shared daemon transport probe
+
+Run `BRIDGE_LOG_INSTANCE=test node --import tsx scripts/probes/probe-shared-daemon.ts`
+with the pinned Node runtime and Codex 0.172.0 available on PATH. This Unix-only
+probe starts its own temporary App Server, isolated Codex home and loopback fake
+Responses provider. It does not start/stop the user daemon or call a paid model.
+The result checks two clients sharing a thread, native user-input echo identity,
+network interruption and subscription recovery while the existing turn continues.
+It retains a temporary directory with the fixture state and App Server log for
+inspection; no production session is loaded. Its timing is local fixture evidence.
+A seed turn is required before another client resumes the new external thread: an
+empty thread can lack a rollout and Codex returns `no rollout found`.

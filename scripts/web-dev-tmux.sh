@@ -80,6 +80,11 @@ start() {
   tmux set-option -t "${SESSION_NAME}" @bridge_web_dev_port "${WEB_DEV_PORT}" >/dev/null
   tmux set-option -t "${SESSION_NAME}" @bridge_web_dev_protocol "$([[ -n "${WEB_DEV_TLS_CERT_FILE}" ]] && print https || print http)" >/dev/null
 
+  # Codex runtime settings come from this worktree, not a stale tmux server environment.
+  for codex_setting in CODEX_TRANSPORT CODEX_APP_SERVER_CMD CODEX_APP_SERVER_ARGS CODEX_DAEMON_SOCKET CODEX_HOME; do
+    tmux set-environment -r -t "${SESSION_NAME}" "${codex_setting}"
+  done
+  tmux set-environment -t "${SESSION_NAME}" BRIDGE_LOG_INSTANCE "web-dev"
   tmux set-environment -t "${SESSION_NAME}" DOTENV_CONFIG_PATH ".env.bridge"
   tmux set-environment -t "${SESSION_NAME}" DOTENV_OVERRIDE "false"
   tmux set-environment -t "${SESSION_NAME}" TELEGRAM_BOT_TOKEN ""
