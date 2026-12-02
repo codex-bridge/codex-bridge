@@ -593,7 +593,7 @@ test("Preparing creates one panel without controls and activates immediately bef
   assert.equal(f.sent.length, 1); assert.equal(f.edits.length, 1);
   assert.equal(f.edits[0]!.id, "status-1");
   assert.match(renderLegacyMessage(f.edits[0]!.spec), /Working · Working · 0s/);
-  assert.equal(f.edits[0]!.spec.actions.length, 2);
+  assert.deepEqual(f.edits[0]!.spec.actions.map(action => action.callback), ["quick:interrupt"]);
   await f.lifecycle.setSessionStatus(session, "Thinking");
   await f.lifecycle.setSessionStatus(session, "Running command");
   t.mock.timers.tick(29_999); await new Promise(setImmediate);

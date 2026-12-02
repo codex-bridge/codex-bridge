@@ -2,7 +2,7 @@ import type { AppServerErrorEvent, AppServerStatusUpdate } from "../../codex/cli
 import { logger } from "../../logging/logger.js";
 import type { SessionRecord } from "../../shared/types.js";
 import type { BridgeStore } from "../../store/index.js";
-import { actionRow, interruptAction, messageAction } from "../messages/actions.js";
+import { interruptAction } from "../messages/actions.js";
 import { createMessage } from "../messages/factory.js";
 import { classifyMessageEditError, type MessageEditResult } from "../messages/edit-result.js";
 import { renderLegacyMessage } from "../messages/legacy-adapter.js";
@@ -403,7 +403,7 @@ export class StatusLifecycleService {
       ],
       actions: terminal || this.preparations.has(session.id)
         ? []
-        : actionRow(messageAction("queue", "Queue", "quick:queue"), interruptAction("quick:interrupt"))
+        : [interruptAction("quick:interrupt")]
     });
   }
 

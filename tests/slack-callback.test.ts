@@ -318,7 +318,7 @@ test("Slack transport renders compact working status with interrupt", async () =
   const values = postedBlocks[1]?.type === "actions"
     ? postedBlocks[1].elements.map((element) => element.type === "button" ? decodeSlackCallbackValue(element.value ?? "")?.action : null)
     : [];
-  assert.deepEqual(values, ["quick:queue", "quick:interrupt"]);
+  assert.deepEqual(values, ["quick:interrupt"]);
 });
 
 test("Slack transport renders session-headed working status with interrupt", async () => {
@@ -333,7 +333,7 @@ test("Slack transport renders session-headed working status with interrupt", asy
   const values = postedBlocks[1]?.type === "actions"
     ? postedBlocks[1].elements.map((element) => element.type === "button" ? decodeSlackCallbackValue(element.value ?? "")?.action : null)
     : [];
-  assert.deepEqual(values, ["quick:queue", "quick:interrupt"]);
+  assert.deepEqual(values, ["quick:interrupt"]);
 });
 
 test("Slack transport renders finalized working status without interrupt", async () => {

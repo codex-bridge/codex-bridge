@@ -43,7 +43,7 @@ test("production lifecycle projects every status phase as activity, not assistan
     assert.deepEqual(messageAppearance(web), { appearance: "activity", tone: "default" });
     assert.equal(isDialogue(web), false);
   }
-  assert.deepEqual(sent[0]!.actions.map(action => action.callback), ["quick:queue", "quick:interrupt"]);
+  assert.deepEqual(sent[0]!.actions.map(action => action.callback), ["quick:interrupt"]);
   assert.match(dialogueText(presentWebMessage(sent[0]!)), /Queued: 2/);
   assert.doesNotMatch(dialogueText(presentWebMessage(edited[0]!)), /Reviewing/);
   assert.deepEqual(edited[1]!.actions, []);

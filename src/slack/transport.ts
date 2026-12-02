@@ -265,7 +265,6 @@ export class SlackMessageTransport implements BridgeMessageTransport {
       : null;
     const workingInterruptBlock = this.shouldRenderWorkingInterruptAction(text)
       ? this.buildActionBlock(chatId, [
-        { text: "Queue", callback_data: "quick:queue" },
         { text: "Interrupt", callback_data: "quick:interrupt" }
       ], 97)
       : null;
