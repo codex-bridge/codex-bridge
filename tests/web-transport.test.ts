@@ -35,6 +35,31 @@ test("real turn registration keeps early Web messages editable; transfer permane
   assert.equal(await transport.editMessageSpec("web:local", sent.message_id, spec), false);
 });
 
+test("a short Web turn can finalize its first Working card after route retirement without an intermediate refresh", async t => {
+  const store = new BridgeStore(":memory:");
+  t.after(() => store.close());
+  const session = await store.upsertDiscoveredSession({ telegramChatId: "web:local", codexThreadId: "short-turn", pathKey: "/work" });
+  store.claimSession(session.id, "web:local");
+  const transport = new WebMessageTransport(store);
+  const received: WebMessageDelivery[] = [];
+  transport.subscribe(delivery => received.push(delivery));
+  const spec = createMessage({ kind: "working", session: { id: session.id, directory: "/work" }, body: [{ type: "text", text: "Working" }] });
+  const sent = await transport.sendMessageSpec("web:local", spec);
+  assert.ok(sent);
+  store.recordTurnRoute({ sessionId: session.id, turnId: "short", codexThreadId: session.codexThreadId, sourceId: "web:local", bindingId: null });
+  assert.equal(transport.preserveForTurnTransition(session.id, () => store.setSessionOwnerTurn(session.id, "web:local", "short")), true);
+  store.completeTurnRoute("short", "completed");
+  assert.equal(transport.preserveForTurnTransition(session.id, () => store.clearSessionOwnerTurn(session.id, "short")), true);
+  assert.equal(await transport.editMessageSpec("web:local", sent.message_id, { ...spec, body: [{ type: "text", text: "Done" }] }), true);
+  assert.deepEqual(received.map(delivery => delivery.event.operation), ["send", "edit"]);
+  // Even a return to the same owner must not revive targets from before a real transfer.
+  store.requestSessionHandoff(session.id, "123", true);
+  store.requestSessionHandoff(session.id, "web:local", true);
+  transport.preserveForTurnTransition(session.id, () => store.setSessionOwnerTurn(session.id, "web:local", "later"));
+  transport.preserveForTurnTransition(session.id, () => store.clearSessionOwnerTurn(session.id, "later"));
+  assert.equal(await transport.editMessageSpec("web:local", sent.message_id, spec), false);
+});
+
 test("pending applications do not retire current-owner message edits, but actual transfer does", async (t) => {
   const store = new BridgeStore(":memory:");
   t.after(() => store.close());

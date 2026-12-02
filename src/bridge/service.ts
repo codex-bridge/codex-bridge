@@ -550,7 +550,7 @@ export class BridgeService {
     });
     this.notificationTurnService = new NotificationTurnService({
       trackUnmappedTurns: !codexClient.isSharedDaemon?.(),
-      preserveTurnLease: (id, change) => this.assistantReplies.preserveForTurnTransition(id, change),
+      preserveTurnLease: (id, change) => this.preserveTurnLease(id, change),
       store,
       promoteSessionHandoff: (session) => this.sessionBindingService.promote(session),
       inFlightTurnIdByThread: state.inFlightTurnIdByThread,
@@ -700,7 +700,7 @@ export class BridgeService {
     this.incomingTurnService = new IncomingTurnService({
       fileDelivery: this.fileDelivery,
       deliverPendingNotices: (session, sourceId, assertCurrent) => this.notificationNoticeService.flushPending(session, sourceId, assertCurrent),
-      preserveTurnLease: (id, change) => this.assistantReplies.preserveForTurnTransition(id, change),
+      preserveTurnLease: (id, change) => this.preserveTurnLease(id, change),
       store,
       codexClient,
       turnRouteQueue: this.turnRouteQueue,
@@ -1238,6 +1238,11 @@ export class BridgeService {
     return this.sessionMutationService.requestSessionHandoff(telegramChatId, sessionId, expectedLeaseVersion);
   }
 
+  private preserveTurnLease(sessionId: string, change: () => boolean): boolean {
+    return this.assistantReplies.preserveForTurnTransition(sessionId, () =>
+      this.webMessageTransport?.preserveForTurnTransition(sessionId, change) ?? change());
+  }
+
   createWebApi(): LocalWebBridgeApi {
     if (!this.webMessageTransport) {
       const attention = this.webAttention = new WebAttentionService(this.store, (session) => this.getSessionDirectory(session));
@@ -1639,7 +1644,7 @@ export class BridgeService {
         if (status.activity === "idle") {
           if (candidate.route) {
             this.store.completeTurnRoute(candidate.route.turnId, "interrupted");
-            this.assistantReplies.preserveForTurnTransition(session.id,
+            this.preserveTurnLease(session.id,
               () => this.store.clearSessionOwnerTurn(session.id, candidate.route!.turnId));
           }
           await this.clearProgressMessageForThread(threadId, {

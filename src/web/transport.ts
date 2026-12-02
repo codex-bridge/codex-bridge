@@ -58,6 +58,22 @@ export class WebMessageTransport implements BridgeMessageTransport {
     }
   }
 
+  /** Preserve logical messages across a synchronous owner-turn update, never a claim or transfer. */
+  preserveForTurnTransition(sessionId: string, change: () => boolean): boolean {
+    const before = this.store.getSessionLease(sessionId);
+    if (!change()) return false;
+    const after = this.store.getSessionLease(sessionId);
+    if (before?.ownerBindingId && after?.ownerBindingId === before.ownerBindingId &&
+        after.state === before.state && after.pendingBindingId === before.pendingBindingId) {
+      for (const target of this.targets.values()) {
+        if (target.active && target.sessionId === sessionId && target.leaseVersion === before.version) {
+          target.leaseVersion = after.version;
+        }
+      }
+    }
+    return true;
+  }
+
   private isCurrent(target: MessageTarget): boolean {
     const lease = this.store.getSessionLease(target.sessionId);
     if (!target.active || !lease ||
