@@ -10,7 +10,7 @@ export type AuthReconnectCoordinatorDependencies = {
   isIdle: () => boolean;
   notifyReconnected: () => void;
   reconnect: () => Promise<void>;
-  transport: "stdio" | "websocket";
+  transport: import("./transports/types.js").CodexTransportMode;
 };
 
 export class AuthReconnectCoordinator {

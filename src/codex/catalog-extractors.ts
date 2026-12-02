@@ -220,5 +220,5 @@ export function extractRuntimeInfo(value: unknown): AppServerRuntimeInfo {
 
 function extractVersionFromUserAgent(userAgent: string | null): string | null {
   if (!userAgent) return null;
-  return userAgent.match(/(?:codex|openai)[\s_-]*(?:cli|app)?[\s/:v-]*(\d+\.\d+\.\d+)/i)?.[1] ?? null;
+  return userAgent.match(/(?:codex|openai)[\s_-]*(?:cli|app|bridge|tui)?[\s/:v-]*(\d+\.\d+\.\d+)/i)?.[1] ?? null;
 }

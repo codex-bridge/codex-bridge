@@ -46,6 +46,10 @@ export class NotificationApprovalService {
       ? await this.deps.store.getSessionById(child.sessionId)
       : await this.deps.resolveNotificationSession(request.threadId);
     if (typeof this.deps.codexClient.isApprovalPending === "function" && !this.deps.codexClient.isApprovalPending(request.requestId)) return;
+    if (this.deps.codexClient.isSharedDaemon?.() && (!session || !await canDeliverSession(this.deps.store, session))) {
+      logger.info("bridge.approval.shared_unmapped", { threadId: request.threadId, requestId: request.requestId });
+      return;
+    }
     if (!session) {
       if (!child && this.deps.subagents.route(request.threadId, request.turnId)) {
         return this.handleApprovalRequest(request);
@@ -79,6 +83,7 @@ export class NotificationApprovalService {
     });
     this.deps.cancelGoShortcut(request.threadId);
 
+    if (this.deps.codexClient.isSharedDaemon?.() && request.elicitationMode === "openai/userVerification") return;
     if (
       request.method === "mcpServer/elicitation/request" &&
       !SUPPORTED_MCP_ELICITATION_MODES.has(request.elicitationMode ?? "")
@@ -103,7 +108,7 @@ export class NotificationApprovalService {
       return;
     }
 
-    if (request.method === "mcpServer/elicitation/request" && !request.requiresUserInput) {
+    if (request.method === "mcpServer/elicitation/request" && !request.requiresUserInput && !this.deps.codexClient.isSharedDaemon?.()) {
       try {
         await this.deps.codexClient.resolveApproval(request.requestId, "accept", request.method);
         logger.info("bridge.approval.auto_accepted", {

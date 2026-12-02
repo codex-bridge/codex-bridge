@@ -1,6 +1,5 @@
-import { spawn, type ChildProcessByStdio } from "node:child_process";
-import type { Readable, Writable } from "node:stream";
-import readline from "node:readline";
+import { createTransport } from "./transports/index.js";
+import type { AppServerTransport, CodexTransportMode } from "./transports/types.js";
 
 import { logger } from "../logging/logger.js";
 
@@ -40,7 +39,7 @@ type JsonRpcError = {
   };
 };
 
-type JsonRpcNotification = {
+export type JsonRpcNotification = {
   method: string;
   params?: unknown;
 };
@@ -53,7 +52,8 @@ export type AppServerConnectionDependencies = {
   onNotification: (notification: JsonRpcNotification) => void;
   onServerRequest: (request: AppServerServerRequest) => void;
   readEnvironment: () => Promise<Record<string, string>>;
-  transport: "stdio" | "websocket";
+  transport: CodexTransportMode;
+  daemonSocket?: string | null;
   supportsHumanApproval?: () => boolean;
 };
 
@@ -64,18 +64,19 @@ type PendingRequest = {
 };
 
 export class AppServerConnection {
-  private expectedExit = false;
   private initialized = false;
   private nextId = 1;
   private readonly pending = new Map<JsonRpcId, PendingRequest>();
   private readonly earlyMessages: Array<AppServerServerRequest | JsonRpcNotification> = [];
-  private proc: ChildProcessByStdio<Writable, Readable, null> | null = null;
-  private rl: readline.Interface | null = null;
+  private active: AppServerTransport | null = null;
+  private connecting: Promise<void> | null = null;
+  private generation = 0;
+  private earlyMessageBytes = 0;
 
   constructor(private readonly deps: AppServerConnectionDependencies) {}
 
   isConnected(): boolean {
-    return this.proc !== null;
+    return this.active !== null;
   }
 
   isInitialized(): boolean {
@@ -83,70 +84,61 @@ export class AppServerConnection {
   }
 
   async connect(): Promise<void> {
-    if (this.proc) {
-      return;
-    }
-    if (this.deps.transport !== "stdio") {
-      throw new Error("Only stdio transport is implemented right now.");
-    }
-
-    this.expectedExit = false;
-    logger.info("codex.connect.spawn", {
-      transport: this.deps.transport,
-      command: this.deps.command,
-      args: this.deps.args
-    });
-    const codexEnv = await this.deps.readEnvironment();
-    this.proc = spawn(this.deps.command, this.deps.args, {
-      env: { ...process.env, ...codexEnv },
-      stdio: ["pipe", "pipe", "inherit"]
-    });
-    const proc = this.proc;
-    if (!proc) {
-      throw new Error("Failed to start Codex App Server process.");
-    }
-
-    this.rl = readline.createInterface({ input: proc.stdout });
-    this.rl.on("line", (line) => {
-      if (this.proc === proc) {
-        void this.handleLine(line);
+    if (this.initialized) return;
+    if (this.connecting) return this.connecting;
+    const transport = createTransport(this.deps);
+    const generation = ++this.generation;
+    this.active = transport;
+    const connect = async () => {
+      try {
+        await transport.connect({
+          onMessage: line => {
+            if (this.active !== transport) return;
+            try { this.handleLine(line); }
+            catch {
+              this.disconnected(transport, new Error("Invalid Codex App Server message."));
+              void transport.close();
+            }
+          },
+          onDisconnected: error => this.disconnected(transport, error)
+        });
+        if (this.active !== transport || generation !== this.generation) throw new Error("Codex connection was closed during startup.");
+        await this.initialize();
+      } catch (error) {
+        this.disconnected(transport, error instanceof Error ? error : new Error(String(error)));
+        await transport.close();
+        throw error;
       }
-    });
-    proc.on("exit", (code, signal) => {
-      if (this.proc !== proc) {
-        return;
-      }
-      if (this.expectedExit) {
-        logger.info("codex.process.exit.expected", { code, signal });
-      } else {
-        logger.error("codex.process.exit", { code, signal });
-      }
-      this.rejectPending(new Error(`Codex App Server exited (code=${code}, signal=${signal})`));
-      this.initialized = false;
-      this.earlyMessages.length = 0;
-      this.proc = null;
-      this.rl?.close();
-      this.rl = null;
-      this.deps.onDisconnected({ expected: this.expectedExit });
-    });
-
-    await this.initialize();
+    };
+    const pending = connect();
+    this.connecting = pending;
+    try { await pending; }
+    finally { if (this.connecting === pending) this.connecting = null; }
   }
 
   async close(reason: string): Promise<void> {
-    if (!this.proc) {
-      return;
-    }
+    ++this.generation;
+    const transport = this.active;
+    if (!transport) return;
+    this.active = null;
+    this.reset(new Error(reason));
+    await transport.close();
+    this.deps.onDisconnected({ expected: true });
+  }
 
-    this.expectedExit = true;
-    this.rejectPending(new Error(reason));
-    this.rl?.close();
-    this.proc.kill("SIGTERM");
-    this.proc = null;
-    this.rl = null;
+  private disconnected(transport: AppServerTransport, error: Error): void {
+    if (this.active !== transport) return;
+    this.active = null;
+    this.reset(error);
+    logger.warn("codex.connection.lost", { transport: this.deps.transport, error: error.message });
+    this.deps.onDisconnected({ expected: false });
+  }
+
+  private reset(error: Error): void {
     this.initialized = false;
     this.earlyMessages.length = 0;
-    this.deps.onDisconnected({ expected: true });
+    this.earlyMessageBytes = 0;
+    this.rejectPending(error);
   }
 
   async request(
@@ -154,6 +146,7 @@ export class AppServerConnection {
     params?: unknown,
     options?: { timeoutMs?: number; onRequestId?: (id: JsonRpcId) => void }
   ): Promise<unknown> {
+    if (this.pending.size >= 1024) throw new Error("Too many pending Codex requests.");
     const id = this.nextId++;
     logger.info("codex.rpc.request", { id, method });
     const promise = new Promise<unknown>((resolve, reject) => {
@@ -195,7 +188,6 @@ export class AppServerConnection {
         this.pending.delete(id);
         pending.reject(error instanceof Error ? error : new Error(String(error)));
       }
-      throw error;
     }
     return promise;
   }
@@ -225,23 +217,23 @@ export class AppServerConnection {
         requestAttestation: false,
         optOutNotificationMethods: ["item/agentMessage/delta"]
       }
-    });
+    }, { timeoutMs: 10_000 });
     this.deps.onInitialized(result);
     await this.send({ method: "initialized", params: {} });
     this.initialized = true;
+    this.earlyMessageBytes = 0;
     for (const message of this.earlyMessages.splice(0)) this.dispatchInbound(message);
     logger.info("codex.initialize.completed");
   }
 
   private async send(message: unknown): Promise<void> {
-    if (!this.proc?.stdin.writable) {
-      throw new Error("Codex App Server stdin is not writable.");
-    }
-    this.proc.stdin.write(`${JSON.stringify(message)}\n`);
+    if (!this.active) throw new Error("Codex App Server connection is not writable.");
+    await this.active.send(JSON.stringify(message));
   }
 
-  private async handleLine(line: string): Promise<void> {
+  private handleLine(line: string): void {
     const message = JSON.parse(line) as JsonRpcSuccess | JsonRpcError | AppServerServerRequest | JsonRpcNotification;
+    if (!message || typeof message !== "object" || Array.isArray(message)) throw new Error("Invalid JSON-RPC envelope.");
     if ("result" in message && "id" in message) {
       const pending = this.pending.get(message.id);
       if (pending) {
@@ -264,6 +256,8 @@ export class AppServerConnection {
       return;
     }
     if (!this.initialized) {
+      this.earlyMessageBytes += Buffer.byteLength(line);
+      if (this.earlyMessages.length >= 1024 || this.earlyMessageBytes > 16 * 1024 * 1024) throw new Error("Codex initialization buffer is full.");
       this.earlyMessages.push(message);
       return;
     }

@@ -5,6 +5,7 @@ import type { AppServerLoadedThreadsStatus, AppServerThreadStatus, CodexTurnInpu
 
 export type TurnApiDependencies = {
   connect: () => Promise<void>;
+  needsSubscription?: (threadId: string) => boolean;
   getObservedThreadSettings: (threadId: string) => AppServerThreadStatus | undefined;
   readCodexConfigSnapshot: (cwd: string) => Promise<CodexConfigSnapshot>;
   readLoadedThreadsStatus: (threadId: string) => Promise<AppServerLoadedThreadsStatus | null>;
@@ -51,7 +52,7 @@ export class CodexTurnApi {
     options?.assertCurrent?.();
     const loaded = await this.deps.readLoadedThreadsStatus(threadId);
     options?.assertCurrent?.();
-    if (loaded?.activeLoaded !== true) {
+    if (loaded?.activeLoaded !== true || this.deps.needsSubscription?.(threadId)) {
       await this.deps.resumeThread(threadId, cwd, options?.assertCurrent, options?.timeoutMs);
     }
 

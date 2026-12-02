@@ -1,3 +1,4 @@
+import { asRecord } from "../../codex/protocol-utils.js";
 import type { AppServerNotification } from "../../codex/client.js";
 import { extractNotificationThreadId } from "../../codex/extractors/events.js";
 import {
@@ -50,10 +51,27 @@ export class NotificationDispatcher {
   constructor(private readonly deps: NotificationDispatcherDependencies) {}
 
   async handle(notification: AppServerNotification, delivery: NotificationDeliveryOptions = {}): Promise<void> {
+    if (notification.method === "bridge/shared/recoveryFailed") {
+      await this.deps.notificationMessageService.handleSharedRecoveryFailure(notification.params);
+      return;
+    }
+    if (notification.method === "bridge/shared/turnSnapshot") {
+      const params = asRecord(notification.params), turn = asRecord(params?.turn);
+      this.turnActivities.observe({ method: "turn/started", params });
+      if (Array.isArray(turn?.items)) for (const item of turn.items) {
+        this.turnActivities.observe({ method: "item/completed", params: { threadId: params?.threadId, turnId: turn.id, item } });
+      }
+      return;
+    }
+    if (notification.method === "bridge/userMessage") {
+      await this.deps.notificationMessageService.handleSharedUserMessage(notification.params);
+      return;
+    }
     if (notification.method === "bridge/connection/lost") {
       this.reasoningSummaries.reset();
       this.turnActivities.clear();
-      if ((notification.params as { expected?: boolean } | undefined)?.expected !== false) return;
+      const lost = notification.params as { expected?: boolean; taskMayContinue?: boolean } | undefined;
+      if (lost?.expected !== false || lost.taskMayContinue) return;
       for (const route of this.deps.store.listActiveTurnRoutes()) {
         const session = await this.deps.store.getSessionById(route.sessionId);
         if (session && route.sourceId === session.telegramChatId && await canDeliverSession(this.deps.store, session)) {

@@ -1,6 +1,6 @@
 {
   "version": "0.172.0",
-  "generatedAt": "2026-11-30",
+  "generatedAt": "2026-12-02",
   "includesExperimental": true,
   "schemaMethods": {
     "request": [
@@ -562,6 +562,8 @@
       "src/codex/client.ts",
       "src/codex/extractors/progress.ts",
       "src/codex/notification-events.ts",
+      "src/codex/transports/shared-daemon.ts",
+      "src/codex/transports/stdio.ts",
       "src/logging/logger.ts",
       "src/slack/file-delivery.ts",
       "src/telegram/attachments.ts",
@@ -603,10 +605,12 @@
       "src/shared/approval-policy.ts"
     ],
     "item/completed": [
+      "src/bridge/notifications/dispatcher.ts",
       "src/codex/activity-events.ts",
       "src/codex/extractors/events.ts",
       "src/codex/notification-events.ts",
       "src/codex/reasoning-summary.ts",
+      "src/codex/shared-sessions.ts",
       "src/codex/turn-activity.ts"
     ],
     "item/fileChange/outputDelta": [
@@ -742,7 +746,8 @@
       "src/bridge/notifications/listener.ts"
     ],
     "thread/queue/add": [
-      "src/codex/queue-api.ts"
+      "src/codex/queue-api.ts",
+      "src/codex/shared-sessions.ts"
     ],
     "thread/queue/changed": [
       "src/bridge/notifications/delivery-effect.ts",
@@ -766,6 +771,7 @@
     ],
     "thread/resume": [
       "src/codex/error-policy.ts",
+      "src/codex/shared-sessions.ts",
       "src/codex/thread-api.ts"
     ],
     "thread/search": [
@@ -791,7 +797,8 @@
       "src/codex/client.ts"
     ],
     "thread/start": [
-      "src/codex/client.ts"
+      "src/codex/client.ts",
+      "src/codex/shared-sessions.ts"
     ],
     "thread/status/changed": [
       "src/bridge/notifications/delivery-effect.ts"
@@ -810,11 +817,13 @@
       "src/bridge/notifications/dispatcher.ts"
     ],
     "thread/unsubscribe": [
+      "src/codex/shared-sessions.ts",
       "src/codex/thread-api.ts"
     ],
     "turn/completed": [
       "src/bridge/notifications/subagent-tracker.ts",
       "src/codex/notification-events.ts",
+      "src/codex/shared-sessions.ts",
       "src/codex/turn-activity.ts"
     ],
     "turn/diff/updated": [
@@ -831,15 +840,19 @@
     ],
     "turn/start": [
       "src/codex/error-policy.ts",
+      "src/codex/shared-sessions.ts",
       "src/codex/turn-api.ts"
     ],
     "turn/started": [
+      "src/bridge/notifications/dispatcher.ts",
       "src/bridge/notifications/subagent-tracker.ts",
       "src/codex/notification-events.ts",
+      "src/codex/shared-sessions.ts",
       "src/codex/turn-activity.ts"
     ],
     "turn/steer": [
       "src/codex/error-policy.ts",
+      "src/codex/shared-sessions.ts",
       "src/codex/turn-api.ts"
     ],
     "warning": [

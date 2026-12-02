@@ -1,5 +1,7 @@
 import { config as loadDotenv } from "dotenv";
 import { isIP } from "node:net";
+import { isAbsolute } from "node:path";
+import type { CodexTransportMode } from "../codex/transports/types.js";
 
 const dotenvPaths = process.env.DOTENV_CONFIG_PATHS
   ?.split(",")
@@ -75,7 +77,8 @@ export interface AppConfig {
   audioTranscriptionModel?: string;
   openaiApiKey?: string | null;
   bridgeDbFile: string;
-  codexTransport: "stdio" | "websocket";
+  codexTransport: CodexTransportMode;
+  codexDaemonSocket?: string | null;
   codexAppServerCommand: string;
   codexAppServerArgs: string[];
   codexAppServerWsUrl: string | null;
@@ -86,6 +89,7 @@ export interface AppConfig {
 export type CodexRuntimeConfig = Pick<
   AppConfig,
   | "codexTransport"
+  | "codexDaemonSocket"
   | "codexAppServerCommand"
   | "codexAppServerArgs"
   | "codexAppServerWsUrl"
@@ -127,14 +131,21 @@ function parseCodexAppServerArgs(raw: string | undefined): string[] {
 
 export function loadCodexRuntimeConfig(): CodexRuntimeConfig {
   const transport = optional("CODEX_TRANSPORT", "stdio");
-  if (transport !== "stdio" && transport !== "websocket") {
-    throw new Error("CODEX_TRANSPORT must be either stdio or websocket.");
+  if (transport !== "stdio" && transport !== "websocket" && transport !== "shared-daemon") {
+    throw new Error("CODEX_TRANSPORT must be stdio, websocket or shared-daemon.");
   }
 
+  const appServerArgs = parseCodexAppServerArgs(process.env.CODEX_APP_SERVER_ARGS);
+  const daemonSocket = process.env.CODEX_DAEMON_SOCKET?.trim() || null;
+  if (daemonSocket && !isAbsolute(daemonSocket)) throw new Error("CODEX_DAEMON_SOCKET must be an absolute local path.");
+  if (transport === "shared-daemon" && process.env.CODEX_APP_SERVER_ARGS?.trim()) {
+    throw new Error("CODEX_APP_SERVER_ARGS only applies to stdio, not shared-daemon.");
+  }
   return {
     codexTransport: transport,
+    codexDaemonSocket: daemonSocket,
     codexAppServerCommand: optional("CODEX_APP_SERVER_CMD", "codex"),
-    codexAppServerArgs: parseCodexAppServerArgs(process.env.CODEX_APP_SERVER_ARGS),
+    codexAppServerArgs: appServerArgs,
     codexAppServerWsUrl: process.env.CODEX_APP_SERVER_WS_URL?.trim() || null,
     codexServiceName: optional("CODEX_SERVICE_NAME", "codex-bridge"),
     codexAutoCompactOnIncompatibleHistory: optionalBoolean(

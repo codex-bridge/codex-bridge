@@ -19,6 +19,8 @@ const envKeys = [
   "SLACK_SIGNING_SECRET",
   "BRIDGE_CALLBACK_SECRET",
   "CODEX_APP_SERVER_ARGS",
+  "CODEX_TRANSPORT",
+  "CODEX_DAEMON_SOCKET",
   "CODEX_APPROVAL_POLICY",
   "CODEX_EFFORT",
   "CODEX_MODEL",
@@ -220,4 +222,16 @@ test("rejects Codex configuration overrides in app-server arguments", () => {
     }, () => loadConfig()),
     /cannot override Codex configuration/
   );
+});
+
+
+test("shared daemon is opt-in and accepts only a local absolute socket override", () => {
+  withEnv({ TELEGRAM_BOT_TOKEN: "fixture" }, () => assert.equal(loadConfig().codexTransport, "stdio"));
+  withEnv({ TELEGRAM_BOT_TOKEN: "fixture", CODEX_TRANSPORT: "shared-daemon", CODEX_DAEMON_SOCKET: "/tmp/control.sock" }, () => {
+    const config = loadConfig();
+    assert.equal(config.codexTransport, "shared-daemon");
+    assert.equal(config.codexDaemonSocket, "/tmp/control.sock");
+  });
+  assert.throws(() => withEnv({ TELEGRAM_BOT_TOKEN: "fixture", CODEX_TRANSPORT: "shared-daemon", CODEX_DAEMON_SOCKET: "relative.sock" }, () => loadConfig()), /absolute local path/);
+  assert.throws(() => withEnv({ TELEGRAM_BOT_TOKEN: "fixture", CODEX_TRANSPORT: "shared-daemon", CODEX_APP_SERVER_ARGS: '["app-server"]' }, () => loadConfig()), /only applies to stdio/);
 });

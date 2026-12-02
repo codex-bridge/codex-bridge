@@ -1,3 +1,5 @@
+import { asRecord, firstString } from "../../codex/protocol-utils.js";
+import { canDeliverSession } from "./delivery-target.js";
 import { assistantPresentation } from "../../shared/assistant-questions.js";
 import { createMessage } from "../messages/factory.js";
 import { helpAction } from "../messages/actions.js";
@@ -25,8 +27,40 @@ export type NotificationMessageDependencies = {
 };
 
 export class NotificationMessageService {
+  private readonly nativeUserMessages = new Set<string>();
   private readonly nativeMessages = new Map<string, PresentedAssistantMessage>();
   constructor(private readonly deps: NotificationMessageDependencies) {}
+
+  async handleSharedRecoveryFailure(params: unknown): Promise<void> {
+    const p = asRecord(params), threadId = firstString(p?.threadId);
+    if (!threadId) return;
+    const session = await this.deps.resolveNotificationSession(threadId);
+    if (!session || !await canDeliverSession(this.deps.store, session)) return;
+    await this.deps.appendWorkflowMessage(session, () => this.deps.sendLongSpec(session.telegramChatId, createMessage({
+      kind: "system", session: { id: session.id, directory: this.deps.getSessionDirectory(session) },
+      body: [{ type: "text", text: `Shared session recovery is pending. Codex may still be running.\n${firstString(p?.message) ?? "Unable to restore the subscription."}` }]
+    })));
+  }
+
+  async handleSharedUserMessage(params: unknown): Promise<void> {
+    const p = asRecord(params), item = asRecord(p?.item);
+    const threadId = firstString(p?.threadId), turnId = firstString(p?.turnId), itemId = firstString(item?.id);
+    if (!threadId || !turnId || !itemId || !Array.isArray(item?.content)) return;
+    const key = JSON.stringify([threadId, turnId, itemId]);
+    if (this.nativeUserMessages.has(key)) return;
+    const session = await this.deps.resolveNotificationSession(threadId);
+    if (!session || !await canDeliverSession(this.deps.store, session)) return;
+    const text = item.content.map(value => {
+      const part = asRecord(value);
+      return part?.type === "text" ? firstString(part.text) ?? "" : "[Attachment]";
+    }).filter(Boolean).join("\n");
+    if (!text.trim()) return;
+    const message = await this.deps.store.addMessage({ sessionId: session.id, role: "user", text, codexTurnId: turnId });
+    await this.deps.appendWorkflowMessage(session, () => this.deps.sendTranscriptMessage(session,
+      { ...message, sourceItemId: itemId }, threadId), { turnId });
+    this.nativeUserMessages.add(key);
+    if (this.nativeUserMessages.size > 1024) this.nativeUserMessages.delete(this.nativeUserMessages.values().next().value!);
+  }
 
   async handleCompletedAgentMessage(agentMessage: CompletedAgentMessage): Promise<void> {
     const nativeKey = agentMessage.sourceItemId ? JSON.stringify([agentMessage.threadId, agentMessage.sourceItemId]) : null;

@@ -1,3 +1,5 @@
+import { realpathSync } from "node:fs";
+import { SharedSessions } from "./shared-sessions.js";
 import { randomUUID } from "node:crypto";
 
 import {
@@ -43,7 +45,7 @@ import {
   type AppServerServerRequest,
   type JsonRpcId
 } from "./app-server-connection.js";
-import { getCodexAuthFilePath } from "./auth-identity.js";
+import { getCodexAuthFilePath, getCodexHomePath } from "./auth-identity.js";
 import { AuthReconnectCoordinator, readCodexEnvironment } from "./auth-reconnect.js";
 import { ProviderReconnectCoordinator } from "./provider-reconnect.js";
 import {
@@ -354,6 +356,12 @@ export { extractRateLimitsStatus } from "./rate-limit-extractors.js";
 
 export class CodexAppServerClient {
   private readonly connection: AppServerConnection;
+  private readonly sharedSessions: SharedSessions | null;
+  private connectPending: Promise<void> | null = null;
+  private reconnectTimer: NodeJS.Timeout | null = null;
+  private closing = false;
+  private closeGeneration = 0;
+  private reconnectDelay = 1_000;
   private runtimeInfo: AppServerRuntimeInfo | null = null;
   private notificationListeners = new Set<(notification: AppServerNotification) => void>();
   private approvalListeners = new Set<(request: AppServerApprovalRequest) => void>();
@@ -373,15 +381,22 @@ export class CodexAppServerClient {
 
   constructor(private readonly config: AppConfig) {
     this.authFilePath = getCodexAuthFilePath();
+    this.sharedSessions = config.codexTransport === "shared-daemon" ? new SharedSessions({
+      request: (method, params) => this.connection.request(method, params, { timeoutMs: 8_000 }),
+      notification: event => this.handleNotification(event),
+      serverRequest: request => this.handleServerRequest(request),
+      rememberSettings: (id, result) => this.rememberThreadSettings(id, result)
+    }) : null;
     this.connection = new AppServerConnection({
       args: config.codexAppServerArgs,
       command: config.codexAppServerCommand,
       onDisconnected: ({ expected }) => this.handleConnectionLost(expected),
       onInitialized: (result) => this.handleInitialized(result),
-      onNotification: (notification) => this.handleNotification(notification),
-      onServerRequest: (request) => this.handleServerRequest(request),
+      onNotification: notification => this.sharedSessions ? this.sharedSessions.notification(notification) : this.handleNotification(notification),
+      onServerRequest: request => this.sharedSessions ? this.sharedSessions.serverRequest(request) : this.handleServerRequest(request),
       readEnvironment: readCodexEnvironment,
       transport: config.codexTransport,
+      daemonSocket: config.codexDaemonSocket,
       supportsHumanApproval: () => this.approvalListeners.size > 0
     });
     this.authReconnect = new AuthReconnectCoordinator({
@@ -479,6 +494,7 @@ export class CodexAppServerClient {
     return new CodexTurnApi({
       connect: () => this.connect(),
       getObservedThreadSettings: (threadId) => this.threadRuntimeState.getObservedSettings(threadId),
+      needsSubscription: threadId => this.sharedSessions?.needsSubscription(threadId) ?? false,
       onTurnStartBeginning: () => this.handleTurnStartBeginning(),
       onTurnStarted: (turnId) => this.threadRuntimeState.trackTurnLifecycle("started", turnId),
       onTurnStartFinished: () => this.handleTurnStartFinished(),
@@ -561,18 +577,63 @@ export class CodexAppServerClient {
     return this.request(method, params, options);
   }
 
-  async connect(): Promise<void> {
-    if (this.connection.isConnected()) {
-      return;
-    }
+  isSharedDaemon(): boolean { return this.config?.codexTransport === "shared-daemon"; }
 
-    this.authReconnect.start();
-    await this.connection.connect();
+  async connect(): Promise<void> {
+    if (this.connectPending) return this.connectPending;
+    this.closing = false;
+    const generation = this.closeGeneration;
+    const connect = async () => {
+      const wasConnected = this.connection.isInitialized();
+      if (wasConnected && !this.sharedSessions?.hasMissingSubscriptions()) return;
+      this.sharedSessions?.begin();
+      this.authReconnect.start();
+      try {
+        await this.connection.connect();
+        const failures = await this.sharedSessions?.restore() ?? [];
+        if (generation !== this.closeGeneration) throw new Error("Codex connection was closed during recovery.");
+        this.sharedSessions?.finish();
+        if (this.sharedSessions) {
+          this.handleNotification({ method: "bridge/runtime/reconnected", params: { reason: "shared-daemon" } });
+          for (const failure of failures) {
+            logger.warn("codex.shared.subscription_failed", failure);
+          }
+          if (failures.length) this.scheduleSharedReconnect();
+          else this.reconnectDelay = 1_000;
+        }
+      } catch (error) {
+        this.sharedSessions?.disconnected();
+        throw error;
+      }
+    };
+    const pending = connect();
+    this.connectPending = pending;
+    try { await pending; }
+    finally { if (this.connectPending === pending) this.connectPending = null; }
   }
 
   async close(): Promise<void> {
+    ++this.closeGeneration;
+    this.closing = true;
+    if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
+    this.reconnectTimer = null;
+    this.sharedSessions?.stop();
     this.authReconnect.stop();
     await this.closeAppServer("Codex App Server was closed.");
+    await this.connectPending?.catch(() => {});
+  }
+
+  private scheduleSharedReconnect(): void {
+    if (!this.sharedSessions || this.closing || this.reconnectTimer) return;
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      void this.connect().catch(error => {
+        logger.warn("codex.shared.reconnect_failed", { error: String(error) });
+        this.scheduleSharedReconnect();
+      });
+    }, this.reconnectDelay);
+    this.reconnectDelay = Math.min(this.reconnectDelay * 2, 30_000);
+    this.reconnectTimer.unref();
   }
 
   private async closeAppServer(reason: string): Promise<void> {
@@ -646,6 +707,7 @@ export class CodexAppServerClient {
             threadProvider,
             action: "reconnect_and_retry"
           });
+          if (this.isSharedDaemon()) throw new Error("Shared Codex daemon provider differs from the current configuration. Update the daemon with Codex before retrying.");
           this.providerReconnect.markPending();
           await this.providerReconnect.reconnectWhenIdle();
           snapshot = await this.readCodexConfigSnapshot(cwd);
@@ -711,7 +773,7 @@ export class CodexAppServerClient {
       { timeoutMs: 3_000 }
     );
     const snapshot = extractCodexConfigSnapshot(result, cwd);
-    if (this.providerReconnect.observe(cwd, snapshot.modelProvider)) {
+    if (!this.isSharedDaemon() && this.providerReconnect.observe(cwd, snapshot.modelProvider)) {
       if (this.threadRuntimeState.isIdle()) {
         await this.providerReconnect.reconnectWhenIdle();
         const refreshed = await this.requestKnownMethod(
@@ -932,6 +994,11 @@ export class CodexAppServerClient {
 
   private handleInitialized(result: unknown): void {
     this.runtimeInfo = parseRuntimeInfo(result);
+    if (this.isSharedDaemon()) {
+      if (!this.runtimeInfo.codexHome || realpathSync(this.runtimeInfo.codexHome) !== realpathSync(getCodexHomePath())) {
+        throw new Error("Shared Codex daemon CODEX_HOME differs from Bridge. Set CODEX_HOME to the daemon's home before connecting.");
+      }
+    }
     logger.info("codex.initialize.runtime", {
       version: this.runtimeInfo.version,
       userAgent: this.runtimeInfo.userAgent,
@@ -944,8 +1011,10 @@ export class CodexAppServerClient {
   private handleConnectionLost(expected: boolean): void {
     this.approvalTokens.clear();
     this.approvalIds.clear();
-    this.threadRuntimeState.handleConnectionLost(expected);
-    this.handleNotification({ method: "bridge/connection/lost", params: { expected } });
+    this.sharedSessions?.disconnected();
+    this.threadRuntimeState.handleConnectionLost(this.isSharedDaemon() ? false : expected);
+    this.handleNotification({ method: "bridge/connection/lost", params: { expected, ...(this.isSharedDaemon() ? { taskMayContinue: true } : {}) } });
+    if (!expected) this.scheduleSharedReconnect();
   }
 
   private isUnknownMethodError(error: unknown, method: string): boolean {
@@ -961,7 +1030,10 @@ export class CodexAppServerClient {
     params?: unknown,
     options?: { timeoutMs?: number }
   ): Promise<unknown> {
-    return this.connection.request(method, params, options);
+    params = this.sharedSessions?.prepareRequest(method, params) ?? params;
+    const result = await this.connection.request(method, params, options);
+    this.sharedSessions?.trackResponse(method, params, result);
+    return result;
   }
 
   private handleNotification(notification: AppServerNotification): void {
@@ -1024,6 +1096,7 @@ export class CodexAppServerClient {
           requestedFields: [], requiresUserInput: true, elicitationMode: null, userInput };
         for (const listener of this.userInputListeners) listener(interaction);
       } catch {
+        if (this.isSharedDaemon()) return;
         void this.connection.sendErrorResponse(request.id, { code: -32602, message: "Invalid user question request." })
           .catch(() => logger.warn("codex.user_input.rejection_failed", { method: request.method }));
       }
@@ -1108,6 +1181,7 @@ export class CodexAppServerClient {
       id: request.id,
       method: request.method
     });
+    if (this.isSharedDaemon()) return;
     void this.connection.sendErrorResponse(request.id, {
       code: -32601,
       message: `Bridge does not support server request: ${request.method}`
