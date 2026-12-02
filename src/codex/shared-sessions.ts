@@ -96,7 +96,7 @@ export class SharedSessions {
         this.subscribed.add(id);
         this.restoreErrors.delete(id);
         this.deps.rememberSettings(id, value);
-        this.snapshot(id, value);
+        this.restoreRuntimeSnapshot(id, value);
       } catch (error) {
         if (!this.desired.has(id)) continue;
         const message = error instanceof Error ? error.message : String(error);
@@ -128,31 +128,20 @@ export class SharedSessions {
     this.buffered.push(event);
   }
 
-  private snapshot(threadId: string, value: unknown): void {
-    const result = asRecord(value);
-    const turns = asRecord(result?.initialTurnsPage)?.data;
+  private restoreRuntimeSnapshot(threadId: string, value: unknown): void {
+    const turns = asRecord(asRecord(value)?.initialTurnsPage)?.data;
     if (!Array.isArray(turns)) return;
-    // Restore at most five recent conversation items plus the newest runtime state.
-    // Historical process statistics are deliberately not replayed as new activity.
-    const ordered = turns.slice(0, 3).reverse().flatMap(raw => {
+    // Read recent turns only to reconcile accepted work and the current runtime.
+    // Conversation bodies from before this connection are never replayed.
+    const expectedTurnId = this.expectedTurns.get(threadId);
+    for (const [index, raw] of Array.from(turns.slice(0, 3).entries()).reverse()) {
       const turn = asRecord(raw), id = firstString(turn?.id);
-      return turn && id ? [{ turn, id }] : [];
-    });
-    const messages = ordered.flatMap(({ turn, id }) => (Array.isArray(turn.items) ? turn.items : [])
-      .flatMap(raw => {
-        const item = asRecord(raw);
-        return item && (item.type === "agentMessage" || item.type === "userMessage") ? [{ item, turnId: id }] : [];
-      })).slice(-5);
-    const newest = ordered.at(-1);
-    for (const entry of ordered) {
-      const isNewest = (entry === newest || this.expectedTurns.get(threadId) === entry.id) && !this.terminalTurns.has(`${threadId}\0${entry.id}`);
-      if (isNewest) this.deps.notification({ method: "bridge/shared/turnSnapshot", params: { threadId, turn: entry.turn } });
-      if (isNewest) this.deliver({ method: "turn/started", params: { threadId, turn: { id: entry.id, status: "inProgress" } } });
-      for (const message of messages.filter(message => message.turnId === entry.id)) {
-        this.deliver({ method: "item/completed", params: { threadId, turnId: entry.id, item: message.item } });
-      }
-      if (isNewest && ["completed", "failed", "interrupted"].includes(String(entry.turn.status))) {
-        this.deliver({ method: "turn/completed", params: { threadId, turn: entry.turn } });
+      if (!turn || !id || this.terminalTurns.has(`${threadId}\0${id}`)) continue;
+      if (id !== expectedTurnId && index !== 0) continue;
+      this.deps.notification({ method: "bridge/shared/turnSnapshot", params: { threadId, turn } });
+      this.deliver({ method: "turn/started", params: { threadId, turn: { id, status: "inProgress" } } });
+      if (["completed", "failed", "interrupted"].includes(String(turn.status))) {
+        this.deliver({ method: "turn/completed", params: { threadId, turn } });
       }
     }
   }

@@ -89,7 +89,10 @@ test("shared bootstrap restores private chat and independent Telegram topics, ex
   const f = await fixture(t);
   for (const [source, thread] of [["123", "private"], [topicA, "topic-a"], [topicB, "topic-b"]]) {
     await f.bind(source!, thread!);
-    f.turns.set(thread!, [{ id: `turn-${thread}`, status: "inProgress", items: [] }]);
+    f.turns.set(thread!, [{ id: `turn-${thread}`, status: "inProgress", items: [
+      { id: `old-user-${thread}`, type: "userMessage", content: [{ type: "text", text: `Offline input ${thread}` }] },
+      { id: `old-reply-${thread}`, type: "agentMessage", text: `Offline reply ${thread}` }
+    ] }]);
   }
   await f.store.upsertDiscoveredSession({ telegramChatId: "456", codexThreadId: "unbound", pathKey: "/work/unbound" });
   await f.bind("789", "inactive");
@@ -99,6 +102,8 @@ test("shared bootstrap restores private chat and independent Telegram topics, ex
   await f.service.bootstrap();
   await until(() => ["private", "topic-a", "topic-b"].every(id => f.store.getActiveTurnRoute(id)));
   assert.deepEqual(f.resumes.sort(), ["private", "topic-a", "topic-b"]);
+  assert.equal(f.sent("Offline input").length, 0);
+  assert.equal(f.sent("Offline reply").length, 0);
   for (const thread of ["private", "topic-a", "topic-b"]) {
     f.send(message(thread, `CLI input ${thread}`, "userMessage"));
     f.send(message(thread, `CLI reply ${thread}`));
@@ -125,7 +130,7 @@ test("shared bootstrap settles the saved turn's actual completion before joining
   f.turns.set("missed", [{ id: "new", status: "inProgress", items: [] }, { id: "old", status: "completed", items: [{ id: "old-reply", type: "agentMessage", text: "Finished while offline" }] }]);
   await f.service.bootstrap();
   await until(() => f.store.getProgressPhaseMessage(phase.id)?.state === "phase_complete" && f.store.getActiveTurnRoute("missed")?.turnId === "new");
-  assert.equal(f.sent("Finished while offline").length, 1);
+  assert.equal(f.sent("Finished while offline").length, 0);
   assert.equal(f.calls.some(call => JSON.stringify(call.args).includes("Interrupted")), false);
   assert.equal(f.store.getActiveTurnRoute("missed")?.sourceId, topicA);
 });
@@ -207,7 +212,9 @@ test("shared startup expires saved connection-local approvals before restoring t
 test("shared socket recovery expires the lost token, preserves a replayed request, then allows Actions", unix, async t => {
   const f = await fixture(t);
   const session = await f.bind(topicB, "socket-approval");
-  f.turns.set(session.codexThreadId, [{ id: "turn-socket-approval", status: "inProgress", items: [] }]);
+  f.turns.set(session.codexThreadId, [{ id: "turn-socket-approval", status: "inProgress", items: [
+    { id: "old-reply", type: "agentMessage", text: "Do not replay offline reply" }
+  ] }]);
   await f.service.bootstrap();
   const approval = { id: "replayed", method: "item/commandExecution/requestApproval", params: {
     threadId: session.codexThreadId, turnId: "turn-socket-approval", itemId: "command", command: "pwd" } };
@@ -219,6 +226,7 @@ test("shared socket recovery expires the lost token, preserves a replayed reques
   await until(async () => (await f.store.getDecision(old.id))?.state === "stale");
   await until(async () => (await f.store.listPendingDecisions(session.id)).some(d => d.id !== old.id));
   const current = (await f.store.listPendingDecisions(session.id))[0]!;
+  assert.equal(f.sent("Do not replay offline reply").length, 0);
   assert.notEqual(current.approvalId, old.approvalId);
   assert.equal(f.client.isApprovalPending(current.approvalId), true);
   f.send({ method: "serverRequest/resolved", params: { threadId: session.codexThreadId, requestId: "replayed" } });

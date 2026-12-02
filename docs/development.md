@@ -416,13 +416,16 @@ restrictions, and App-only user verification is left to the App. An unmapped
 shared request is never automatically canceled or accepted just to clear it.
 
 A dropped shared connection does not establish task failure. Reconnection uses
-bounded backoff, re-subscribes only this client's desired threads, restores up to
-five conversation items from the three most recent turns plus the latest runtime
-state, and merges buffered live events by native identity. It does not replay
-process statistics or retry writes with unknown outcomes. Pending approvals may
+bounded backoff and re-subscribes only this client's desired threads. It reads up
+to three recent turns to reconcile accepted work and the current runtime, without
+replaying historical user/assistant text or process statistics. Events received on
+the new connection remain live and are delivered with native-identity deduplication.
+It never retries writes with unknown outcomes. Explicitly opening/binding a session
+still reads the latest five conversation messages; browser history loading and
+merging are independent of Bridge-to-Codex recovery. Pending approvals may
 be replayed by Codex with new local tokens. One unavailable subscription does not
 block others; its recovery notice is sent once per changed error to the valid
-binding. This is bounded catch-up, not an exactly-once or gapless event log.
+binding. Recovery restores runtime state, not a gapless conversation log.
 After a full Bridge process restart, shared subscriptions are rebuilt from valid
 persisted bindings: the selected session or accepted work for that exact binding,
 and independently owned Web sessions. Unbound, inactive and archived sessions are

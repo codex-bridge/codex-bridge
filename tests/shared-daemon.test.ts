@@ -85,7 +85,7 @@ test("another subscriber resolving approval invalidates Bridge's token", unix, a
   await assert.rejects(client.resolveApproval(token, "accept", "item/commandExecution/requestApproval"), /original connection/);
 });
 
-test("recovery merges active snapshot and buffered live events without duplicate conversation items", async () => {
+test("recovery restores runtime state and delivers buffered live conversation only once", async () => {
   const events: string[] = [];
   const item = { id: "message", type: "agentMessage", text: "Done" };
   const sessions = new SharedSessions({ request: async () => ({ initialTurnsPage: { data: [{ id: "turn", status: "inProgress", items: [item] }] } }),
@@ -131,18 +131,35 @@ test("native clientId suppresses only Bridge's own input, not another client's i
   assert.equal(delivered.filter(method => method === "bridge/userMessage").length, 1);
 });
 
-test("recovery retains up to five recent conversation items across multiple missed turns", async () => {
+test("recovery reconciles the latest runtime without replaying conversation across missed turns", async () => {
   const delivered: string[] = [];
   const sessions = new SharedSessions({ request: async () => ({ initialTurnsPage: { data: [3, 2, 1].map(n => ({ id: `turn-${n}`, status: "completed", items: [
     { id: `u${n}`, type: "userMessage", content: [{ type: "text", text: "question" }] },
     { id: `a${n}`, type: "agentMessage", text: "reply" }
   ] })) } }), notification: n => {
-    if (n.method === "item/completed") delivered.push((n.params as { item: { id: string } }).item.id);
+    delivered.push(n.method);
   }, serverRequest: () => {}, rememberSettings: () => {} });
   sessions.trackResponse("thread/resume", { threadId: "thread" }, {});
   sessions.disconnected(); sessions.begin(); await sessions.restore(); sessions.finish();
-  assert.deepEqual(delivered, ["a1", "u2", "a2", "u3", "a3"]);
+  assert.deepEqual(delivered, ["bridge/shared/turnSnapshot", "turn/started", "turn/completed"]);
 });
+
+for (const status of ["completed", "failed", "interrupted"]) {
+  test(`recovery reconciles an accepted ${status} turn without replaying its conversation`, async () => {
+    const events: Array<{ method: string; params?: unknown }> = [];
+    const saved = { id: "accepted", status, error: status === "failed" ? { message: "fixture failure" } : null, items: [
+      { type: "userMessage", id: "old-user", content: [{ type: "text", text: "old question" }] },
+      { type: "agentMessage", id: "old-reply", text: "old reply" }
+    ] };
+    const sessions = new SharedSessions({ request: async () => ({ initialTurnsPage: { data: [
+      { id: "current", status: "inProgress", items: [] }, saved
+    ] } }), notification: n => events.push(n), serverRequest: () => {}, rememberSettings: () => {} });
+    sessions.expect([{ threadId: "thread", turnId: "accepted" }]);
+    sessions.begin(); await sessions.restore(); sessions.finish();
+    assert.deepEqual(events.map(event => event.method), ["bridge/shared/turnSnapshot", "turn/started", "turn/completed", "bridge/shared/turnSnapshot", "turn/started"]);
+    assert.deepEqual(events[2]?.params, { threadId: "thread", turn: saved });
+  });
+}
 
 test("unmapped shared approval is left for other subscribers instead of scheduled cancellation", async () => {
   let cancelled = 0;
