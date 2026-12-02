@@ -373,8 +373,8 @@ request, so configuration changes do not reuse cached capabilities.
 
 ## Protocol baseline
 
-Bridge uses the official JSON-RPC Codex App Server protocol over stdio by
-default. Core interactions include:
+Bridge uses the official JSON-RPC Codex App Server protocol. macOS/Linux default
+to shared-daemon; Windows defaults to stdio. Core interactions include:
 
 - `initialize` followed by `initialized`;
 - `thread/list`, `thread/read`, `thread/start`, and `thread/resume`;
@@ -382,7 +382,7 @@ default. Core interactions include:
 - streamed thread, turn, item, and account notifications;
 - server-initiated approval and MCP elicitation requests.
 
-`CODEX_TRANSPORT=shared-daemon` is an experimental local alternative to stdio,
+`CODEX_TRANSPORT=shared-daemon` is the default local connection on macOS/Linux,
 validated with isolated Codex 0.172.0 probes and dedicated macOS Web/CLI tests
 against daemon 0.173.0 with CLI 0.172.0. The transport factory keeps JSON-RPC
 initialization, requests, errors and notifications shared; stdio owns its child,
@@ -394,7 +394,9 @@ runs the selected `CODEX_APP_SERVER_CMD app-server daemon version` to discover t
 running instance. Bridge never starts, stops or upgrades that daemon, never falls
 back to a separate writer, and rejects mismatched `CODEX_HOME`. The socket must
 belong to the current user in a private directory. Windows remains stdio-only.
-`CODEX_APP_SERVER_ARGS` is for stdio; leave it unset in shared mode.
+`CODEX_APP_SERVER_ARGS` is for stdio; leave it unset or blank in shared mode.
+Explicit `CODEX_TRANSPORT=stdio` keeps the independent-child behavior on any
+supported platform. See [connection setup and migration](operations.md#codex-connection).
 
 The daemon already has its startup environment. Bridge does not inject its Codex
 home `.env` into a running daemon. Auth/provider socket reconnection does not reload

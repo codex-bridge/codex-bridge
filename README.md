@@ -79,6 +79,8 @@ a session can read its conversation or act on it.
 ## Prerequisites
 
 - Codex CLI installed and authenticated for the OS user that runs Bridge.
+- On macOS/Linux, a running local Codex daemon (the default connection).
+  Windows uses an independent App Server through stdio.
 - Git.
 - The Node and Yarn versions pinned in `package.json`; Volta is recommended.
 - At least one enabled client: Web, Telegram, or Slack.
@@ -97,7 +99,10 @@ Read README.md, package.json, .env.example, and docs/operations.md first; use
 the repository's Windows helpers when applicable.
 
 Check my OS, the pinned Node/Yarn versions, and Codex CLI compatibility and
-authentication. Reuse my existing Codex configuration; if login or a credential
+authentication. On macOS/Linux, use the default shared-daemon connection and
+check that the local Codex daemon is running; on Windows, keep stdio. Explain
+missing startup prerequisites instead of silently changing the connection mode.
+Reuse my existing Codex configuration; if login or a credential
 is needed, guide me through it without asking me to paste secrets into chat.
 Install missing project dependencies and build both the backend and Web UI.
 
@@ -121,7 +126,17 @@ a session and explicitly take control so I can send my first message.
 ## Quick start: Web only
 
 1. Install Codex CLI using the [official instructions](https://developers.openai.com/codex/cli/),
-   run `codex`, and complete authentication.
+   run `codex`, and complete authentication. On macOS/Linux, ensure the shared
+   daemon is running before starting Bridge:
+
+   ```bash
+   codex app-server daemon start
+   codex app-server daemon version
+   ```
+
+   Windows uses stdio by default. To use an independent App Server on macOS/Linux,
+   set `CODEX_TRANSPORT=stdio`. See [connection setup and migration](docs/operations.md#codex-connection).
+
 2. Clone this repository and enter its directory:
 
    ```bash
@@ -263,6 +278,10 @@ corepack yarn build
 Restart the service only after the build succeeds. On Windows, the equivalent
 helper is `scripts/windows/win-update-and-build.ps1`; it builds but does not
 restart Bridge.
+
+The default connection on macOS/Linux is now shared-daemon. Existing implicit
+stdio installations should follow the [connection migration steps](docs/operations.md#codex-connection)
+before restarting; explicit `CODEX_TRANSPORT=stdio` preserves the old mode.
 
 If Node changes or startup reports a `NODE_MODULE_VERSION` mismatch, run:
 

@@ -73,6 +73,8 @@ Web UI 没有用户账号或面向公网的认证层。请只监听本机或可�
 ## 前置条件
 
 - 已安装并完成登录的 Codex CLI；运行 Bridge 和 Codex 的系统用户应相同。
+- macOS/Linux 默认共享本机 Codex daemon，需要先确保它在运行；Windows
+  默认通过 stdio 使用独立的 App Server。
 - Git。
 - `package.json` 中固定的 Node 和 Yarn 版本，推荐使用 Volta。
 - 至少启用 Web、Telegram 或 Slack 中的一个入口。
@@ -91,6 +93,8 @@ Web UI 没有用户账号或面向公网的认证层。请只监听本机或可�
 如果是 Windows，使用仓库提供的对应脚本。
 
 检查操作系统、项目固定的 Node/Yarn 版本，以及 Codex CLI 的兼容性和认证状态。
+macOS/Linux 使用默认的共享 daemon 连接，并检查本机 Codex daemon 是否运行；
+Windows 保持 stdio。启动前提缺失时说明原因，不要静默更换连接模式。
 复用我已有的 Codex 配置；如果需要登录或凭据，引导我完成，不要让我把密钥
 粘贴到对话中。安装缺失的项目依赖，并构建后端与 Web UI。
 
@@ -111,7 +115,16 @@ Web UI 没有用户账号或面向公网的认证层。请只监听本机或可�
 ## 快速开始：仅启用 Web
 
 1. 按照[官方说明](https://developers.openai.com/codex/cli/)安装 Codex CLI，
-   运行 `codex` 并完成登录。
+   运行 `codex` 并完成登录。macOS/Linux 启动 Bridge 前，确保共享 daemon 在运行：
+
+   ```bash
+   codex app-server daemon start
+   codex app-server daemon version
+   ```
+
+   Windows 默认使用 stdio。macOS/Linux 如果需要独立 App Server，可以设置
+   `CODEX_TRANSPORT=stdio`。参见[连接配置与迁移说明](docs/operations.md#codex-connection)。
+
 2. 克隆本仓库并进入项目目录：
 
    ```bash
@@ -243,6 +256,10 @@ corepack yarn build
 
 构建成功后再重启服务。Windows 对应脚本是
 `scripts/windows/win-update-and-build.ps1`；它只构建，不会重启 Bridge。
+
+macOS/Linux 现在默认使用共享 daemon。此前依赖隐式 stdio 的安装，重启前
+请按照[连接迁移说明](docs/operations.md#codex-connection)调整；显式设置
+`CODEX_TRANSPORT=stdio` 即可保留原模式。
 
 如果 Node 版本发生变化，或启动时出现 `NODE_MODULE_VERSION` 不匹配，请运行：
 

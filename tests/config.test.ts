@@ -225,8 +225,38 @@ test("rejects Codex configuration overrides in app-server arguments", () => {
 });
 
 
-test("shared daemon is opt-in and accepts only a local absolute socket override", () => {
-  withEnv({ TELEGRAM_BOT_TOKEN: "fixture" }, () => assert.equal(loadConfig().codexTransport, "stdio"));
+test("Unix defaults to shared daemon, Windows to stdio, and explicit transport always wins", () => {
+  const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+  try {
+    for (const [name, expected] of [["darwin", "shared-daemon"], ["linux", "shared-daemon"], ["win32", "stdio"]]) {
+      Object.defineProperty(process, "platform", { ...platform, value: name });
+      for (const value of [undefined, "", "  "]) {
+        withEnv({ TELEGRAM_BOT_TOKEN: "fixture", CODEX_TRANSPORT: value }, () => assert.equal(loadConfig().codexTransport, expected));
+      }
+      for (const value of ["stdio", "shared-daemon", "websocket"]) {
+        withEnv({ TELEGRAM_BOT_TOKEN: "fixture", CODEX_TRANSPORT: value }, () => assert.equal(loadConfig().codexTransport, value));
+      }
+    }
+  } finally {
+    Object.defineProperty(process, "platform", platform);
+  }
+});
+
+test("default shared mode requires removing legacy stdio arguments or explicitly selecting stdio", () => {
+  const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+  try {
+    Object.defineProperty(process, "platform", { ...platform, value: "darwin" });
+    assert.throws(() => withEnv({ TELEGRAM_BOT_TOKEN: "fixture", CODEX_APP_SERVER_ARGS: '["app-server"]' }, () => loadConfig()), /only applies to stdio/);
+    withEnv({ TELEGRAM_BOT_TOKEN: "fixture", CODEX_APP_SERVER_ARGS: "" }, () => assert.equal(loadConfig().codexTransport, "shared-daemon"));
+    withEnv({ TELEGRAM_BOT_TOKEN: "fixture", CODEX_TRANSPORT: "stdio", CODEX_APP_SERVER_ARGS: '["app-server"]' }, () => {
+      assert.deepEqual(loadConfig().codexAppServerArgs, ["app-server"]);
+    });
+  } finally {
+    Object.defineProperty(process, "platform", platform);
+  }
+});
+
+test("shared daemon accepts only a local absolute socket override", () => {
   withEnv({ TELEGRAM_BOT_TOKEN: "fixture", CODEX_TRANSPORT: "shared-daemon", CODEX_DAEMON_SOCKET: "/tmp/control.sock" }, () => {
     const config = loadConfig();
     assert.equal(config.codexTransport, "shared-daemon");

@@ -18,6 +18,42 @@ Codex behavior belongs in `~/.codex/config.toml` or the trusted project's
 `.codex/config.toml`. `CODEX_APP_SERVER_ARGS` controls app-server startup only and
 rejects Codex config or feature overrides.
 
+## Codex connection
+
+On macOS/Linux, Bridge defaults to `CODEX_TRANSPORT=shared-daemon`: it joins the
+same local Codex daemon as the CLI. Run Codex and Bridge as the same OS user with
+the same `CODEX_HOME`. Before starting Bridge, start the daemon if needed:
+
+```bash
+codex app-server daemon start
+codex app-server daemon version
+```
+
+The version command must report a running instance. Bridge discovers its socket
+with `CODEX_APP_SERVER_CMD` (default `codex`); `CODEX_DAEMON_SOCKET` optionally
+selects an absolute private Unix socket path. Bridge only connects: it never
+starts, stops or upgrades the shared daemon. If unavailable, it reports the
+connection error rather than silently launching an independent writer. A running
+daemon retains its startup environment; changing Bridge environment variables
+does not refresh that daemon.
+
+Windows still defaults to `stdio`, since shared-daemon does not yet support
+Windows. On any supported platform, set `CODEX_TRANSPORT=stdio` explicitly to
+have Bridge start and own an independent App Server child process instead.
+Explicit transport settings take precedence over the platform default.
+
+When upgrading an installation that previously relied on implicit stdio:
+
+- To share the daemon, remove or blank `CODEX_APP_SERVER_ARGS`, including values
+  retained by a process manager, and ensure the daemon is running before restart.
+- To keep the existing independent process, set `CODEX_TRANSPORT=stdio` in the
+  environment file used by that installation.
+- Apply the choice on the next deliberate Bridge restart. Changing the default
+  does not switch an already running process.
+
+See [shared connection behavior and limits](development.md#protocol-baseline)
+for synchronization, approvals, recovery and configuration details.
+
 ## Web listener
 
 For conversation search, Codex default provider settings and existing realtime

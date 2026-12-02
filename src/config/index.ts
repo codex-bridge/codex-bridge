@@ -130,7 +130,7 @@ function parseCodexAppServerArgs(raw: string | undefined): string[] {
 }
 
 export function loadCodexRuntimeConfig(): CodexRuntimeConfig {
-  const transport = optional("CODEX_TRANSPORT", "stdio");
+  const transport = optional("CODEX_TRANSPORT", process.platform === "win32" ? "stdio" : "shared-daemon");
   if (transport !== "stdio" && transport !== "websocket" && transport !== "shared-daemon") {
     throw new Error("CODEX_TRANSPORT must be stdio, websocket or shared-daemon.");
   }
@@ -139,7 +139,7 @@ export function loadCodexRuntimeConfig(): CodexRuntimeConfig {
   const daemonSocket = process.env.CODEX_DAEMON_SOCKET?.trim() || null;
   if (daemonSocket && !isAbsolute(daemonSocket)) throw new Error("CODEX_DAEMON_SOCKET must be an absolute local path.");
   if (transport === "shared-daemon" && process.env.CODEX_APP_SERVER_ARGS?.trim()) {
-    throw new Error("CODEX_APP_SERVER_ARGS only applies to stdio, not shared-daemon.");
+    throw new Error("CODEX_APP_SERVER_ARGS only applies to stdio, not shared-daemon. Unset or blank it, or set CODEX_TRANSPORT=stdio.");
   }
   return {
     codexTransport: transport,
