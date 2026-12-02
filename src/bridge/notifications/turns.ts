@@ -8,6 +8,7 @@ import { BridgeStore } from "../../store/index.js";
 import type { QueuedSubmissionService } from "../input/queued-submission.js";
 
 export type NotificationTurnDependencies = {
+  beginTurnDisplay?: (session: SessionRecord, turnId: string) => Promise<void>;
   preserveTurnLease?: (sessionId: string, change: () => boolean) => boolean;
   store: BridgeStore;
   promoteSessionHandoff: (session: SessionRecord) => Promise<void>;
@@ -119,6 +120,7 @@ export class NotificationTurnService {
       this.deps.errorSeenByThread.set(turnLifecycle.threadId, false);
       this.deps.lastAssistantTelegramByThread.delete(turnLifecycle.threadId);
       if (session) {
+        await this.deps.beginTurnDisplay?.(session, turnLifecycle.turnId);
         const ownerLease = this.deps.store.getSessionLease(session.id);
         const ownerBinding = ownerLease?.ownerBindingId
           ? this.deps.store.getSessionBindingById(ownerLease.ownerBindingId)

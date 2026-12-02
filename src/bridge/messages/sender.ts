@@ -13,6 +13,8 @@ import { renderLegacyMessage } from "./legacy-adapter.js";
 import type { TelegramTextChunk } from "../../telegram/text.js";
 
 export type MessageDeliveryServiceDeps = {
+  /** Capture a turn-scoped observer before queueing; call only for a confirmed send. */
+  observeDelivery?: (chatId: string, spec?: MessageSpec, turnId?: string) => (() => void) | undefined;
   maxLength: number;
   queue: KeyedQueue;
   getEnvelopeTitle: (chatId: string) => Promise<string>;
@@ -125,20 +127,7 @@ export class MessageDeliveryService {
     text: string,
     options?: BridgeMessageOptions
   ): Promise<void> {
-    const transport = this.requireTransport(chatId);
-    const specChunks = this.getStructuredSpecChunks(transport, options);
-    if (specChunks) {
-      await this.sendStructuredSpecChunks(chatId, transport, specChunks, options);
-      return;
-    }
-    const titledText = await this.prepareText(chatId, text, options);
-    await this.deps.queue.run(chatId, async () => {
-      const chunks = this.split(titledText);
-      for (const chunk of chunks) {
-        const sent = await this.sendDirect(chatId, chunk, this.optionsForChunks(options, chunks.length));
-        if (!sent) return;
-      }
-    });
+    await this.sendLongTextAndGetLastMessage(chatId, text, options);
   }
 
   async sendLongTextAndGetLastMessage(
@@ -154,17 +143,22 @@ export class MessageDeliveryService {
         ? { messageId: lastSent.message.message_id, text: lastSent.renderedText ?? text }
         : null;
     }
+    const delivered = this.deps.observeDelivery?.(chatId, options?.messageSpec, options?.turnId);
+    let confirmed = false;
     const titledText = await this.prepareText(chatId, text, options);
-    return this.deps.queue.run(chatId, async () => {
+    const result = await this.deps.queue.run(chatId, async () => {
       let lastSent: { messageId: string; text: string } | null = null;
       const chunks = this.split(titledText);
       for (const chunk of chunks) {
         const sent = await this.sendDirect(chatId, chunk, this.optionsForChunks(options, chunks.length));
         if (!sent) return lastSent;
+        if (!sent.deferred) confirmed = true;
         lastSent = { messageId: sent.message_id, text: chunk };
       }
       return lastSent;
     });
+    if (confirmed) delivered?.();
+    return result;
   }
 
   async sendTextChunksAndGetLastMessage(
@@ -271,8 +265,11 @@ export class MessageDeliveryService {
     if (specChunks) {
       return (await this.sendStructuredSpecChunks(chatId, transport, specChunks, options))?.message ?? null;
     }
+    const delivered = this.deps.observeDelivery?.(chatId, options?.messageSpec, options?.turnId);
     const titledText = await this.prepareText(chatId, text, options);
-    return this.deps.queue.run(chatId, () => this.sendDirect(chatId, titledText, options));
+    const result = await this.deps.queue.run(chatId, () => this.sendDirect(chatId, titledText, options));
+    if (result && !result.deferred) delivered?.();
+    return result;
   }
 
   split(text: string): string[] {
@@ -311,7 +308,8 @@ export class MessageDeliveryService {
     chunks: StructuredSpecChunk[],
     options?: BridgeMessageOptions
   ): Promise<{ message: BridgeSentMessage; renderedText?: string } | null> {
-    return this.deps.queue.run(chatId, async () => {
+    const delivered = this.deps.observeDelivery?.(chatId, options?.messageSpec, options?.turnId);
+    const result = await this.deps.queue.run(chatId, async () => {
       let lastSent: { message: BridgeSentMessage; renderedText?: string } | null = null;
       for (const chunk of chunks) {
         if (!transport.sendMessageSpec) break;
@@ -328,6 +326,8 @@ export class MessageDeliveryService {
       }
       return lastSent;
     });
+    if (result && !result.message.deferred) delivered?.();
+    return result;
   }
 
   private optionsForChunks(

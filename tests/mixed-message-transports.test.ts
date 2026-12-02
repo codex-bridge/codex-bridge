@@ -82,3 +82,41 @@ test("unknown or malformed sources and absent Web adapters cannot fall back to T
   assert.throws(() => withoutWeb.requireTransport("web:local"), /No message transport/);
   assert.deepEqual(f.calls, []);
 });
+
+test("delivery observers use confirmed receipts, retain capture identity and never retry unknown sends", async t => {
+  const f = fixture(); t.after(() => f.store.close());
+  let revision = "old", outcome: "ok" | "null" | "throw" | "deferred" = "ok", attempts = 0;
+  let release = () => {};
+  let wait: Promise<void> | undefined;
+  const receipts: string[] = [];
+  const sender = new MessageDeliveryService({ maxLength: 4000, queue: new KeyedQueue(), getEnvelopeTitle: async () => "unused",
+    observeDelivery: () => { const captured = revision; return () => { receipts.push(captured); }; } });
+  const transport = {
+    ...f.telegram,
+    name: "fake", canHandle: () => true, wholeMessageSpecs: true,
+    sendMessageSpec: async () => {
+      attempts++;
+      await wait;
+      if (outcome === "throw") throw new Error("outcome unknown");
+      return outcome === "null" ? null : { message_id: "receipt", ...(outcome === "deferred" ? { deferred: true } : {}) };
+    },
+    sendMessage: async () => null, editMessageText: async () => false,
+    deleteMessage: async () => false, clearMessageActions: async () => false, sendTyping: async () => {}
+  };
+  sender.registerTransport(transport);
+  const spec = createMessage({ kind: "system", scope: "global", body: [{ type: "text", text: "visible content" }] });
+  wait = new Promise<void>(resolve => { release = resolve; });
+  const pending = sender.sendSpec("123", spec);
+  assert.deepEqual(receipts, []);
+  revision = "new";
+  release(); await pending;
+  assert.deepEqual(receipts, ["old"]);
+  wait = undefined;
+  outcome = "null"; await sender.sendSpec("123", spec);
+  outcome = "deferred"; await sender.sendLongSpec("123", spec);
+  outcome = "throw"; await assert.rejects(sender.sendSpec("123", spec), /outcome unknown/);
+  assert.equal(attempts, 4);
+  assert.deepEqual(receipts, ["old"]);
+  outcome = "ok"; await sender.sendLongSpec("123", spec);
+  assert.deepEqual(receipts, ["old", "new"]);
+});

@@ -134,6 +134,9 @@ export class NotificationDispatcher {
     }
     const endingSession = turnLifecycle?.kind === "completed"
       ? await this.deps.notificationTurnService.handleTurnLifecycle(turnLifecycle) : undefined;
+    if (turnLifecycle?.kind === "started") {
+      await this.deps.notificationTurnService.handleTurnLifecycle(turnLifecycle);
+    }
     const statusUpdate = extractStatusUpdate(notification);
     if (statusUpdate?.kind === "clear" && compactionOnly) {
       statusUpdate.activity = "contextCompaction";
@@ -149,10 +152,6 @@ export class NotificationDispatcher {
         delivery.canSendActions,
         endingSession
       );
-    }
-
-    if (turnLifecycle?.kind === "started") {
-      await this.deps.notificationTurnService.handleTurnLifecycle(turnLifecycle);
     }
 
     if (notification.method === "thread/queue/changed") {

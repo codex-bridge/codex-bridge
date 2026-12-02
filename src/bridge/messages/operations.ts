@@ -96,7 +96,7 @@ export class BridgeMessageOperations {
 
   private async sendRenderedTranscriptMessage(
     session: SessionRecord,
-    message: TranscriptMessage,
+    message: TranscriptMessage & { codexTurnId?: string | null },
     purpose?: string
   ): Promise<LastSentMessage | null> {
     const messageSpec = createTranscriptMessageSpec({
@@ -109,7 +109,7 @@ export class BridgeMessageOperations {
     messageSpec.session = { id: session.id, directory: this.deps.getSessionDirectory(session) };
     messageSpec.actions = this.deps.createAssistantReplyActions?.(session, message) ?? [];
     if (this.deps.sender.requireTransport(session.telegramChatId).sendMessageSpec) {
-      return this.sendSpecAndGetLastMessage(session.telegramChatId, messageSpec, { purpose });
+      return this.sendSpecAndGetLastMessage(session.telegramChatId, messageSpec, { purpose, turnId: message.codexTurnId ?? undefined });
     }
 
     const rendered = renderLegacyMessage(messageSpec);

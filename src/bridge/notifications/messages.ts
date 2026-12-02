@@ -97,7 +97,8 @@ export class NotificationMessageService {
     const message = await this.deps.store.addMessage({
       sessionId: session.id,
       role: "assistant",
-      text: agentMessage.text
+      text: agentMessage.text,
+      codexTurnId: agentMessage.turnId
     });
     if (nativeKey) {
       this.nativeMessages.set(nativeKey, agentMessage);

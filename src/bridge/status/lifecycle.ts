@@ -15,6 +15,7 @@ import { WorkingWindow, type WorkingUpdate } from "./working-window.js";
 type StatusEntry = { messageId: string; text: string; contextUsage?: string | null };
 type StatusGeneration = { initialSendUncertain?: boolean };
 type StatusPreparationEntry = { canSend: () => Promise<boolean> };
+type TurnDisplay = { session: SessionRecord; turnId: string; visible: boolean };
 export type StatusPreparation = { finish: (started: boolean) => void };
 type StatusRefresh = {
   label?: string;
@@ -25,6 +26,7 @@ type StatusRefresh = {
 };
 
 export type StatusLifecycleDependencies = {
+  canDisplayTurn?: (session: SessionRecord, turnId: string) => Promise<boolean>;
   getRefreshPolicy?: (sourceId: string) => MessageRefreshPolicy | undefined;
   waitForBackgroundRefresh?: (sourceId: string, sessionId: string, signal: AbortSignal) => Promise<boolean>;
   isThreadBusy?: (threadId: string) => boolean;
@@ -53,12 +55,37 @@ export class StatusLifecycleService {
   private readonly generations = new Map<string, StatusGeneration>();
   private readonly preparations = new Map<string, StatusPreparationEntry>();
   private readonly windows = new Map<string, WorkingWindow>();
+  private readonly turnDisplays = new Map<string, TurnDisplay>();
+  private readonly visibleInputs = new Map<string, string>();
   private readonly retryNotBefore = new Map<string, number>();
   private readonly preparationTasks = new Set<Promise<void>>();
   private readonly idleRefreshes = new Map<string, { revision: number; operation: (signal: AbortSignal) => Promise<void>; controller: AbortController; task: Promise<void> }>();
   private stopped = false;
 
   constructor(private readonly deps: StatusLifecycleDependencies) {}
+
+  /** Native input is already visible. Foreign turns wait for their first delivered entry. */
+  async beginTurn(session: SessionRecord, turnId: string, inputVisible: boolean): Promise<void> {
+    const previous = this.turnDisplays.get(session.id);
+    if (previous?.turnId === turnId && previous.session.telegramChatId === session.telegramChatId) return;
+    if (previous) await this.clearSessionStatus(previous.session, "Interrupted");
+    const nativeInput = this.visibleInputs.get(session.id) === session.telegramChatId;
+    this.visibleInputs.delete(session.id);
+    this.turnDisplays.set(session.id, { session, turnId, visible: inputVisible || nativeInput });
+  }
+
+  observeDelivery(sourceId: string, spec?: MessageSpec, turnId?: string): (() => void) | undefined {
+    if (!spec?.session?.id || spec.kind === "working") return;
+    const entry = this.turnDisplays.get(spec.session.id);
+    if (!entry || entry.visible || entry.session.telegramChatId !== sourceId || turnId !== undefined && entry.turnId !== turnId) return;
+    return () => {
+      if (this.stopped || this.turnDisplays.get(entry.session.id) !== entry || entry.visible) return;
+      entry.visible = true;
+      // Do not await a future message on the notification queue or recursively hold the send queue.
+      this.trackPreparation(this.refreshLatest(entry.session, undefined, undefined,
+        () => this.turnDisplays.get(entry.session.id) === entry));
+    };
+  }
 
   async stop(): Promise<void> {
     this.stopped = true;
@@ -74,6 +101,7 @@ export class StatusLifecycleService {
       return { finish: () => {} };
     }
     const entry = { canSend };
+    this.visibleInputs.set(session.id, session.telegramChatId);
     this.preparations.set(session.id, entry);
     this.trackPreparation(this.setSessionStatus(session, "Preparing"));
     return { finish: started => {
@@ -115,7 +143,14 @@ export class StatusLifecycleService {
     if (compact) {
       await this.deps.notifyCompactStarted(session, "runtime");
     }
-    if (canRefresh?.() === false) return;
+    if (canRefresh?.() === false) {
+      // Preview coalescing may suppress the start while its User is already queued.
+      // Preserve that observation without sending; the confirmed entry will release it.
+      if (this.turnDisplays.get(session.id)?.visible === false) {
+        await this.setSessionStatus(session, update.label ?? "Working");
+      }
+      return;
+    }
     const activation = this.preparations.get(session.id);
     this.preparations.delete(session.id);
     await this.setSessionStatus(session, update.label ?? "Working", compact ? { immediate: true } : undefined, canRefresh, undefined, activation);
@@ -139,11 +174,13 @@ export class StatusLifecycleService {
     if (this.stopped) return;
     const refreshPolicy = this.deps.getRefreshPolicy?.(session.telegramChatId);
     const generation: StatusGeneration = this.generations.get(session.id) ?? {};
+    const display = this.turnDisplays.get(session.id);
     const preparation = activation ?? this.preparations.get(session.id);
     const activating = activation !== undefined;
     this.generations.set(session.id, generation);
     const eligible = () => !admissionSignal?.aborted && this.generations.get(session.id) === generation && canRefresh?.() !== false;
-    const authorized = async () => eligible() && (!preparation || await preparation.canSend()) && eligible();
+    const authorized = async () => eligible() && (!preparation || await preparation.canSend()) &&
+      (!display || !this.deps.canDisplayTurn || await this.deps.canDisplayTurn(session, display.turnId)) && eligible();
     if (!eligible()) return;
     return this.runSessionStatusOp(session.id, async () => {
       if (!eligible()) return;
@@ -167,6 +204,8 @@ export class StatusLifecycleService {
       const now = Date.now();
       const startedAt = this.deps.statusStartedAtBySession.get(session.id) ?? now;
       this.deps.statusStartedAtBySession.set(session.id, startedAt);
+      // Keep the original clock and latest observations while the first content is in flight.
+      if (this.turnDisplays.get(session.id)?.visible === false && !immediate) return;
 
       const previousLabel = this.deps.statusLabelBySession.get(session.id);
       const labelChanged = previousLabel !== label;
@@ -257,6 +296,8 @@ export class StatusLifecycleService {
             return allowed;
           } });
         if (sent) {
+          const display = this.turnDisplays.get(session.id);
+          if (display) display.visible = true;
           this.rememberStatus(session.id, sent.message_id, text, label, queueCount, contextUsage);
           window.acknowledge(revision);
         }
@@ -269,6 +310,8 @@ export class StatusLifecycleService {
   }
 
   async clearSessionStatus(session: SessionRecord, label = "Done"): Promise<void> {
+    this.turnDisplays.delete(session.id);
+    this.visibleInputs.delete(session.id);
     this.preparations.delete(session.id);
     this.generations.delete(session.id);
     this.cancelRefresh(session.id);
@@ -397,6 +440,8 @@ export class StatusLifecycleService {
   }
 
   private cancelRefreshes(): void {
+    this.turnDisplays.clear();
+    this.visibleInputs.clear();
     for (const id of this.refreshTimers.keys()) this.cancelRefresh(id);
     for (const entry of this.idleRefreshes.values()) entry.controller.abort();
     this.generations.clear();

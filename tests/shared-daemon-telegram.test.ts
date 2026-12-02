@@ -19,7 +19,7 @@ const unix = { skip: process.platform === "win32" };
 const group = "-100000001";
 const topicA = telegramSourceId(group, 101), topicB = telegramSourceId(group, 202);
 type Turn = { id: string; status: string; items: unknown[] };
-type Call = { method: string; args: unknown[] };
+type Call = { method: string; args: unknown[]; messageId?: number };
 
 async function until(predicate: () => boolean | Promise<boolean>) {
   for (let i = 0; i < 200; i++) { if (await predicate()) return; await delay(10); }
@@ -58,8 +58,10 @@ async function fixture(t: TestContext) {
   // Version discovery is unrelated to this fully offline protocol/Telegram rehearsal.
   t.mock.method((service as unknown as { versionUpdateNotifier: { start(): Promise<void> } }).versionUpdateNotifier, "start", async () => {});
   let nextId = 1;
+  let beforeSend: ((method: string, args: unknown[]) => Promise<void>) | undefined;
   const bot = { api: Object.fromEntries(["sendRichMessage", "sendMessage", "editMessageText", "deleteMessage", "editMessageReplyMarkup", "sendChatAction"].map(method =>
-    [method, async (...args: unknown[]) => { calls.push({ method, args }); return { message_id: nextId++ }; }])) } as unknown as Bot;
+    [method, async (...args: unknown[]) => { await beforeSend?.(method, args); const messageId = nextId++;
+      calls.push({ method, args, messageId }); return { message_id: messageId }; }])) } as unknown as Bot;
   setTelegramBudget(bot, unlimitedTelegramBudget());
   service.registerMessageTransport(new TelegramMessageTransport(bot, text => text));
   t.after(async () => { await client.close(); await service.shutdown(); store.close(); });
@@ -73,6 +75,7 @@ async function fixture(t: TestContext) {
     return calls.filter(call => call.method === "sendRichMessage" && (call.args[1] as { markdown: string }).markdown.includes(text));
   }
   return { store, client, service, turns, resumes, calls, responses, bind, sent,
+    beforeSend: (fn: typeof beforeSend) => { beforeSend = fn; },
     send: (event: unknown) => peer!.send(event), disconnect: () => peer!.disconnect(), beforeResume: (fn: typeof beforeResume) => { beforeResume = fn; } };
 }
 
@@ -234,4 +237,61 @@ test("shared socket recovery expires the lost token, preserves a replayed reques
   f.send(completed(session.codexThreadId, "turn-socket-approval"));
   await until(async () => (await f.store.listOpenDecisions(session.id)).length === 0 && f.calls.some(call =>
     call.method === "sendRichMessage" && JSON.stringify(call.args[2]).includes('"text":"Go"')));
+});
+
+test("live foreign turns deliver User before Working and finish the same card in independent topics", unix, async t => {
+  const f = await fixture(t);
+  await f.bind(topicA, "ordered-a");
+  await f.bind(topicB, "ordered-b");
+  await f.service.bootstrap();
+  let release = () => {}, entered = () => {};
+  const blocked = new Promise<void>(resolve => { release = resolve; });
+  const sending = new Promise<void>(resolve => { entered = resolve; });
+  t.after(() => release());
+  f.beforeSend(async (method, args) => {
+    if (method === "sendRichMessage" && (args[1] as { markdown: string }).markdown.includes("Delayed foreign input")) {
+      entered(); await blocked;
+    }
+  });
+  const start = (thread: string) => f.send({ method: "turn/started", params: { threadId: thread, turn: { id: `turn-${thread}`, status: "inProgress" } } });
+  start("ordered-a");
+  f.send(message("ordered-a", "Delayed foreign input", "userMessage"));
+  await sending;
+  assert.equal(f.sent("Working ·").length, 0, "Working cannot overtake an unacknowledged User send");
+  start("ordered-b");
+  f.send(message("ordered-b", "Independent foreign input", "userMessage"));
+  await until(() => Boolean(f.store.getActiveTurnRoute("ordered-b")));
+  assert.equal(f.sent("Working ·").length, 0, "neither topic has a confirmed entry yet");
+  release();
+  await until(() => f.sent("Working ·").length === 2);
+  f.send(message("ordered-a", "Delayed foreign input", "userMessage"));
+  for (const thread of ["ordered-a", "ordered-b"]) {
+    f.send(message(thread, `Final ${thread}`));
+    f.send(completed(thread, `turn-${thread}`));
+  }
+  await until(() => f.calls.filter(call => call.method === "editMessageText" && JSON.stringify(call.args[2]).includes("Working · Done")).length === 2);
+  for (const [input, topic] of [["Delayed foreign input", 101], ["Independent foreign input", 202]] as const) {
+    const user = f.sent(input);
+    const working = f.sent("Working ·").filter(call => (call.args[2] as { message_thread_id: number }).message_thread_id === topic);
+    assert.equal(user.length, 1);
+    assert.equal(working.length, 1);
+    assert.ok(f.calls.indexOf(user[0]!) < f.calls.indexOf(working[0]!));
+    assert.ok(f.calls.some(call => call.method === "editMessageText" && call.args[1] === working[0]!.messageId &&
+      JSON.stringify(call.args[2]).includes("Working · Done")));
+  }
+});
+
+test("foreign turn without User can show urgent approval and Working without a queue deadlock", unix, async t => {
+  const f = await fixture(t);
+  await f.bind(topicA, "approval-first");
+  await f.service.bootstrap();
+  f.send({ method: "turn/started", params: { threadId: "approval-first", turn: { id: "turn-approval-first", status: "inProgress" } } });
+  f.send({ id: "first-command", method: "item/commandExecution/requestApproval", params: {
+    threadId: "approval-first", turnId: "turn-approval-first", itemId: "command", command: "pwd" } });
+  await until(() => f.sent("Working ·").length === 1);
+  const approval = f.sent("pwd")[0]!;
+  assert.ok(approval);
+  f.send({ method: "serverRequest/resolved", params: { threadId: "approval-first", requestId: "first-command" } });
+  f.send(completed("approval-first", "turn-approval-first"));
+  await until(() => !f.store.getActiveTurnRoute("approval-first"));
 });

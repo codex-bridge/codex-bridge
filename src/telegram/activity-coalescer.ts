@@ -68,7 +68,7 @@ export class TelegramActivityCoalescer {
         this.remember({ id, spec, canSend: context.canSend, signal: options?.deliverySignal, batch });
         batch.dirty = true;
         this.schedule(batch);
-        return { message_id: id };
+        return { message_id: id, deferred: true };
       }
       const sent = await this.deps.send(source, spec, this.options(options));
       if (sent && context) {

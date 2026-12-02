@@ -690,3 +690,91 @@ test("an unknown initial Working send is not automatically duplicated by activat
   f.lifecycle.beginPreparation(session, async () => true); await settleStatus(f);
   assert.equal(attempts, 2, "a new turn has a new status generation");
 });
+
+test("foreign turn Working waits for confirmed content and retains its original clock and latest state", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 100_000 });
+  const f = fixture(); t.after(() => f.lifecycle.stop());
+  await f.lifecycle.beginTurn(session, "foreign", false);
+  await f.lifecycle.setSessionStatus(session, "Working");
+  const spec = { kind: "user", session: { id: session.id } } as MessageSpec;
+  assert.equal(f.lifecycle.observeDelivery(session.telegramChatId, { ...spec, kind: "working" }), undefined);
+  const delivered = f.lifecycle.observeDelivery(session.telegramChatId, spec)!;
+  t.mock.timers.tick(2_000);
+  await f.lifecycle.setSessionStatus(session, "Running");
+  assert.equal(f.sent.length, 0, "pending User does not authorize Working");
+  delivered();
+  await new Promise(setImmediate);
+  assert.equal(f.sent.length, 1);
+  assert.match(renderLegacyMessage(f.sent[0]!), /Working · Running · 2s/);
+  delivered();
+  await f.lifecycle.clearSessionStatus(session);
+  assert.equal(f.sent.length, 1);
+  assert.equal(f.edits.at(-1)!.id, "status-1");
+  assert.match(renderLegacyMessage(f.edits.at(-1)!.spec), /Working · Done/);
+});
+
+test("native input keeps immediate Working even when submission finishes before turn started", async t => {
+  const f = fixture(); t.after(() => f.lifecycle.stop());
+  const preparation = f.lifecycle.beginPreparation(session, async () => true);
+  preparation.finish(true);
+  await new Promise(setImmediate);
+  await f.lifecycle.beginTurn(session, "native", false);
+  await f.lifecycle.setSessionStatus(session, "Running");
+  assert.equal(f.sent.length, 1);
+  assert.equal(f.lifecycle.observeDelivery(session.telegramChatId, { kind: "user", session: { id: session.id } } as MessageSpec), undefined);
+});
+
+test("turn display receipts cannot authorize another turn, source, session or a disconnected runtime", async t => {
+  const f = fixture(); t.after(() => f.lifecycle.stop());
+  const spec = { kind: "user", session: { id: session.id } } as MessageSpec;
+  await f.lifecycle.beginTurn(session, "old", false);
+  await f.lifecycle.setSessionStatus(session, "Working");
+  const stale = f.lifecycle.observeDelivery(session.telegramChatId, spec)!;
+  await f.lifecycle.beginTurn(session, "new", false);
+  await f.lifecycle.setSessionStatus(session, "Thinking");
+  stale();
+  assert.equal(f.lifecycle.observeDelivery("another-source", spec), undefined);
+  assert.equal(f.lifecycle.observeDelivery(session.telegramChatId, spec, "old"), undefined);
+  assert.equal(f.lifecycle.observeDelivery(session.telegramChatId, { ...spec, session: { id: "another-session" } }), undefined);
+  await new Promise(setImmediate);
+  assert.equal(f.sent.length, 0);
+  const latest = f.lifecycle.observeDelivery(session.telegramChatId, spec)!;
+  await f.lifecycle.clearAllSessionStatusMessages();
+  latest();
+  await new Promise(setImmediate);
+  assert.equal(f.sent.length, 0);
+});
+
+test("no-User turns can show other content or urgent errors and empty completion discards the wait", async t => {
+  const f = fixture(); t.after(() => f.lifecycle.stop());
+  await f.lifecycle.beginTurn(session, "empty", false);
+  await f.lifecycle.setSessionStatus(session, "Working");
+  await f.lifecycle.clearSessionStatus(session);
+  assert.equal(f.sent.length, 0);
+  await f.lifecycle.beginTurn(session, "approval", false);
+  await f.lifecycle.setSessionStatus(session, "Working");
+  f.lifecycle.observeDelivery(session.telegramChatId, { kind: "decision", session: { id: session.id } } as MessageSpec)!();
+  await new Promise(setImmediate);
+  assert.equal(f.sent.length, 1);
+  await f.lifecycle.clearSessionStatus(session);
+  await f.lifecycle.beginTurn(session, "error", false);
+  await f.lifecycle.setSessionStatus(session, "Retrying", { immediate: true, detail: "Connection failed" });
+  assert.equal(f.sent.length, 2, "urgent errors bypass missing User");
+  assert.match(renderLegacyMessage(f.sent.at(-1)!), /Connection failed/);
+});
+
+test("receipt-triggered Working rechecks turn authorization at the actual send", async t => {
+  const f = fixture(); t.after(() => f.lifecycle.stop());
+  let allowed = false;
+  f.deps.canDisplayTurn = async (_session, turnId) => { assert.equal(turnId, "revocable"); return allowed; };
+  const send = f.deps.sendMessageSpec;
+  f.deps.sendMessageSpec = async (source, spec, options) => await options?.canSend?.() === false ? null : send(source, spec, options);
+  await f.lifecycle.beginTurn(session, "revocable", false);
+  await f.lifecycle.setSessionStatus(session, "Working");
+  f.lifecycle.observeDelivery(session.telegramChatId, { kind: "user", session: { id: session.id } } as MessageSpec, "revocable")!();
+  await new Promise(setImmediate);
+  assert.equal(f.sent.length, 0);
+  allowed = true;
+  await f.lifecycle.setSessionStatus(session, "Thinking");
+  assert.equal(f.sent.length, 1, "authorization skips do not create uncertain delivery or block a later eligible send");
+});

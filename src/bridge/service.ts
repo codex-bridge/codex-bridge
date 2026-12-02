@@ -391,6 +391,7 @@ export class BridgeService {
       createSessionActionSpec
     });
     this.messageSender = new MessageDeliveryService({
+      observeDelivery: (source, spec, turnId) => this.statusLifecycleService.observeDelivery(source, spec, turnId),
       maxLength: this.telegramMessageMaxLength,
       queue: this.telegramSendQueue,
       getEnvelopeTitle: async (chatId) => {
@@ -446,6 +447,12 @@ export class BridgeService {
         this.messageOperations.sendTelegramTextChunksAndGetLastMessage(chatId, chunks, options)
     });
     this.statusLifecycleService = new StatusLifecycleService({
+      canDisplayTurn: async (session, turnId) => {
+        const route = store.getActiveTurnRoute(session.codexThreadId);
+        const target = await this.notificationDeliveryTargets.resolve(session.codexThreadId);
+        return route?.turnId === turnId && route.sessionId === session.id &&
+          target?.id === session.id && target.telegramChatId === session.telegramChatId;
+      },
       getContextUsage: thread => this.tokenUsageTracker.formatContextUsage(thread),
       getRefreshPolicy: source => this.messageSender.requireTransport(source).refreshPolicy,
       waitForBackgroundRefresh: (source, session, signal) => this.messageSender.requireTransport(source).waitForBackgroundRefresh?.(source, session, signal) ?? Promise.resolve(!signal.aborted),
@@ -549,6 +556,7 @@ export class BridgeService {
       editMessageSpec: (chatId, messageId, messageSpec) => this.messageOperations.editMessageSpec(chatId, messageId, messageSpec)
     });
     this.notificationTurnService = new NotificationTurnService({
+      beginTurnDisplay: (session, turnId) => this.statusLifecycleService.beginTurn(session, turnId, !codexClient.isSharedDaemon?.()),
       trackUnmappedTurns: !codexClient.isSharedDaemon?.(),
       preserveTurnLease: (id, change) => this.preserveTurnLease(id, change),
       store,

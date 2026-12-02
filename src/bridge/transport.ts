@@ -8,6 +8,8 @@ export type UnavailableThreadNotice =
   | { kind: "action-required" };
 
 export type BridgeMessageOptions = {
+  /** Native identity when a delivery belongs to a specific Codex turn. */
+  turnId?: string;
   /** Recheck revocable delivery authorization immediately before each send. */
   canSend?: () => Promise<boolean>;
   deliverySignal?: AbortSignal;
@@ -24,6 +26,8 @@ export type BridgeMessageOptions = {
 export type BridgeSentMessage = {
   /** Transport-issued identity; buffered activity may use a logical message ID. */
   message_id: string;
+  /** Accepted into a buffer; no visible platform delivery has been confirmed yet. */
+  deferred?: boolean;
 };
 
 export type ActivityDeliveryContext = { key: string; canSend: () => Promise<boolean> };
