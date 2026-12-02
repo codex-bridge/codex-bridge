@@ -17,6 +17,7 @@ export type NotificationTurnDependencies = {
   lastAssistantTelegramByThread: Map<string, { chatId: string; messageId: string; text: string }>;
   queuedSubmissionService: Pick<QueuedSubmissionService, "reconcileStartedSubmission">;
   resolveNotificationSession: (threadId: string) => Promise<SessionRecord | null>;
+  trackUnmappedTurns?: boolean;
   applyStatusUpdate: (session: SessionRecord, update: AppServerStatusUpdate, canRefresh?: () => boolean) => Promise<void>;
   handleRecoveryTaskComplete: (session: SessionRecord) => Promise<boolean>;
   clearProgressMessageForThread: (threadId: string, options?: { terminal?: "completed" | "failed" | "interrupted"; turnId?: string }) => Promise<void>;
@@ -35,7 +36,8 @@ export class NotificationTurnService {
     terminalState?: AppServerTurnLifecycleEvent["terminalState"],
     terminalError?: string,
     canRefresh?: () => boolean,
-    canSendActions?: () => boolean
+    canSendActions?: () => boolean,
+    endingSession?: SessionRecord | null
   ): Promise<void> {
     if (!this.deps.inFlightTurnIdByThread.has(statusUpdate.threadId)) {
       await this.deps.queuedSubmissionService.reconcileStartedSubmission(statusUpdate.threadId);
@@ -51,7 +53,9 @@ export class NotificationTurnService {
         return;
       }
     }
-    const session = await this.deps.resolveNotificationSession(statusUpdate.threadId);
+    // A terminal lifecycle can retire the route used to authorize its remaining cleanup.
+    const session = endingSession === undefined
+      ? await this.deps.resolveNotificationSession(statusUpdate.threadId) : endingSession;
     if (!session) return;
 
     await this.deps.applyStatusUpdate(session, statusUpdate, canRefresh);
@@ -92,11 +96,12 @@ export class NotificationTurnService {
     }
   }
 
-  async handleTurnLifecycle(turnLifecycle: AppServerTurnLifecycleEvent): Promise<void> {
+  async handleTurnLifecycle(turnLifecycle: AppServerTurnLifecycleEvent): Promise<SessionRecord | null> {
     if (turnLifecycle.kind === "started" && !this.deps.inFlightTurnIdByThread.has(turnLifecycle.threadId)) {
       await this.deps.queuedSubmissionService.reconcileStartedSubmission(turnLifecycle.threadId);
     }
     const session = await this.deps.resolveNotificationSession(turnLifecycle.threadId);
+    if (!session && this.deps.trackUnmappedTurns === false) return null;
     if (session) {
       this.deps.rememberRateLimitSession(turnLifecycle.threadId, session.id);
     }
@@ -126,7 +131,7 @@ export class NotificationTurnService {
           sourceId: ownerBinding?.sourceId ?? session.telegramChatId
         });
       }
-      return;
+      return session;
     }
 
     if (this.deps.inFlightTurnIdByThread.get(turnLifecycle.threadId) === turnLifecycle.turnId) {
@@ -141,5 +146,6 @@ export class NotificationTurnService {
     }
     // Completed notifications also carry a clear status update. That path owns
     // visible cleanup; lifecycle bookkeeping performs no summary edit.
+    return session;
   }
 }

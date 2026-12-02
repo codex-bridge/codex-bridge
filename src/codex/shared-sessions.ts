@@ -13,6 +13,7 @@ type Dependencies = {
 /** Connection-local subscriptions and snapshot/event merging, independent of chat platforms. */
 export class SharedSessions {
   private readonly desired = new Set<string>();
+  private readonly expectedTurns = new Map<string, string>();
   private readonly subscribed = new Set<string>();
   private readonly seen = new Map<string, string>();
   private readonly terminalTurns = new Set<string>();
@@ -23,12 +24,25 @@ export class SharedSessions {
 
   constructor(private readonly deps: Dependencies) {}
 
+  expect(threads: Array<{ threadId: string; turnId?: string }>): void {
+    for (const thread of threads) {
+      this.desired.add(thread.threadId);
+      if (thread.turnId) this.expectedTurns.set(thread.threadId, thread.turnId);
+    }
+  }
+
+  observeRuntimeSnapshot(threadId: string, value: unknown): void {
+    const turns = asRecord(asRecord(value)?.initialTurnsPage)?.data;
+    const turn = Array.isArray(turns) ? asRecord(turns[0]) : null;
+    if (turn?.status === "inProgress" && !this.terminalTurns.has(`${threadId}\0${String(turn.id)}`)) this.deps.notification({ method: "bridge/shared/turnSnapshot", params: { threadId, turn, runtimeOnly: true } });
+  }
+
   needsSubscription(threadId: string): boolean { return !this.subscribed.has(threadId); }
   hasMissingSubscriptions(): boolean { return [...this.desired].some(id => !this.subscribed.has(id)); }
 
   begin(): void { this.buffered = []; this.bufferBytes = 0; }
   disconnected(): void { this.subscribed.clear(); this.buffered = null; this.bufferBytes = 0; }
-  stop(): void { this.disconnected(); this.desired.clear(); }
+  stop(): void { this.disconnected(); this.desired.clear(); this.expectedTurns.clear(); }
 
   notification(event: JsonRpcNotification): void {
     if (this.buffered) { this.buffer({ notification: event }); return; }
@@ -59,6 +73,7 @@ export class SharedSessions {
       this.subscribed.add(id);
     } else if (method === "thread/unsubscribe" && ["notLoaded", "notSubscribed", "unsubscribed"].includes(String(result?.status))) {
       this.restoreErrors.delete(id);
+      this.expectedTurns.delete(id);
       this.desired.delete(id);
       this.subscribed.delete(id);
     }
@@ -130,7 +145,7 @@ export class SharedSessions {
       })).slice(-5);
     const newest = ordered.at(-1);
     for (const entry of ordered) {
-      const isNewest = entry === newest && !this.terminalTurns.has(`${threadId}\0${entry.id}`);
+      const isNewest = (entry === newest || this.expectedTurns.get(threadId) === entry.id) && !this.terminalTurns.has(`${threadId}\0${entry.id}`);
       if (isNewest) this.deps.notification({ method: "bridge/shared/turnSnapshot", params: { threadId, turn: entry.turn } });
       if (isNewest) this.deliver({ method: "turn/started", params: { threadId, turn: { id: entry.id, status: "inProgress" } } });
       for (const message of messages.filter(message => message.turnId === entry.id)) {
@@ -162,6 +177,8 @@ export class SharedSessions {
       this.terminalTurns.add(turnKey);
       if (this.terminalTurns.size > 1024) this.terminalTurns.delete(this.terminalTurns.values().next().value!);
     }
+    if (threadId && turnId && event.method === "turn/started") this.expectedTurns.set(threadId, turnId);
+    if (threadId && turnId && event.method === "turn/completed" && this.expectedTurns.get(threadId) === turnId) this.expectedTurns.delete(threadId);
     this.deps.notification(event);
     if (event.method === "item/completed" && item?.type === "userMessage" &&
       !this.ownInputs.has(firstString(item.clientId) ?? "")) {

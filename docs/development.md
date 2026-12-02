@@ -417,9 +417,15 @@ process statistics or retry writes with unknown outcomes. Pending approvals may
 be replayed by Codex with new local tokens. One unavailable subscription does not
 block others; its recovery notice is sent once per changed error to the valid
 binding. This is bounded catch-up, not an exactly-once or gapless event log.
-Subscription intent and dedupe caches are in memory; after a full Bridge process
-restart, select/rejoin the session again. Existing three-platform ownership rules
-remain local to Bridge and cannot enforce an atomic exclusive lease against CLI.
+After a full Bridge process restart, shared subscriptions are rebuilt from valid
+persisted bindings: the selected session or accepted work for that exact binding,
+and independently owned Web sessions. Unbound, inactive and archived sessions are
+not restored. A saved active turn is reconciled against the recent-turn snapshot
+when available; idle alone is not evidence of interruption. Selecting or acquiring
+a running CLI session hydrates its active turn instead of treating it as new work.
+Running shared activity does not establish an independent writer conflict.
+Dedupe caches remain in memory. Existing three-platform ownership rules remain
+local to Bridge and cannot enforce an atomic exclusive lease against CLI.
 
 A newly created external session can still have no rollout before its first turn;
 Codex may reject `thread/resume` with `no rollout found` until history exists.

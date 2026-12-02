@@ -174,3 +174,33 @@ test("closing during initialization settles connect and cannot announce a later 
   assert.ok(await connecting instanceof Error);
   assert.equal(events.includes("bridge/runtime/reconnected"), false);
 });
+
+
+test("a second disconnect during restore cannot publish reconnected on a dead connection", unix, async t => {
+  let resumes = 0;
+  let firstPeer: Peer | undefined;
+  const server = await daemonFixture(t, (peer, request) => {
+    if (request.method === "initialize") peer.send({ id: request.id, result: { userAgent: "codex_bridge/0.173.0", codexHome: getCodexHomePath() } });
+    if (request.method === "thread/resume") {
+      if (++resumes === 1) { firstPeer = peer; peer.send({ id: request.id, result: { thread: { id: "thread" } } }); }
+      else peer.disconnect();
+    }
+  });
+  const client = new CodexAppServerClient({ codexTransport: "shared-daemon", codexDaemonSocket: server.path, codexAppServerCommand: "unused", codexAppServerArgs: [] } as unknown as AppConfig);
+  t.after(() => client.close());
+  const events: string[] = [];
+  client.onNotification(n => events.push(n.method));
+  await client.resumeThread("thread");
+  firstPeer!.disconnect();
+  await until(() => events.filter(n => n === "bridge/connection/lost").length === 2);
+  await delay(30);
+  assert.equal(events.slice(events.lastIndexOf("bridge/connection/lost") + 1).includes("bridge/runtime/reconnected"), false);
+});
+
+test("a stale running resume snapshot cannot reopen a turn whose completion already arrived", () => {
+  const events: string[] = [];
+  const sessions = new SharedSessions({ request: async () => ({}), notification: n => events.push(n.method), serverRequest: () => {}, rememberSettings: () => {} });
+  sessions.notification({ method: "turn/completed", params: { threadId: "thread", turn: { id: "finished", status: "completed" } } });
+  sessions.observeRuntimeSnapshot("thread", { initialTurnsPage: { data: [{ id: "finished", status: "inProgress", items: [] }] } });
+  assert.deepEqual(events, ["turn/completed"]);
+});

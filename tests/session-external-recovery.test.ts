@@ -11,11 +11,12 @@ async function fixture(t: TestContext) {
   const session = await store.upsertDiscoveredSession({ telegramChatId: "chat", codexThreadId: "external",
     pathKey: "/work/rollout.jsonl", currentCwd: "/work" });
   const lease = store.markSessionExternalUnknown(session.id);
-  const state = { connected: true, busy: false, activity: "idle", activityType: "completed",
+  const state = { shared: false, connected: true, busy: false, activity: "idle", activityType: "completed",
     reads: 0, resumes: 0, readError: null as Error | null, resumeError: null as Error | null,
     wait: async () => {}, resumeWait: async () => {} };
   const recovery = new ExternalSessionRecoveryService({ store,
     codexClient: {
+      isSharedDaemon: () => state.shared,
       readThreadStatus: async () => {
         state.reads++; await state.wait();
         if (state.readError) throw state.readError;
@@ -150,4 +151,14 @@ test("a revoked Web window cannot claim after a recovery probe", async (t) => {
     if (!current) throw new Error("window revoked");
   }), /window revoked/);
   assert.equal(store.getSessionLease(session.id)?.ownerBindingId, null);
+});
+
+
+test("shared runtime recovery may attach to running CLI work after a successful resume", async t => {
+  const { store, session, lease, state, recovery } = await fixture(t);
+  state.shared = true;
+  state.activity = "running";
+  assert.equal(await recovery.recover(session), lease.version + 1);
+  assert.equal(state.resumes, 1);
+  assert.equal(store.getSessionLease(session.id)?.state, "unbound");
 });

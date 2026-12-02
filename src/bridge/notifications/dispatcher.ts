@@ -57,6 +57,10 @@ export class NotificationDispatcher {
     }
     if (notification.method === "bridge/shared/turnSnapshot") {
       const params = asRecord(notification.params), turn = asRecord(params?.turn);
+      if (params?.runtimeOnly && turn?.status === "inProgress" && typeof params.threadId === "string" && typeof turn.id === "string" &&
+          this.deps.store.getActiveTurnRoute(params.threadId)?.turnId !== turn.id) {
+        await this.deps.notificationTurnService.handleTurnLifecycle({ threadId: params.threadId, turnId: turn.id, kind: "started" });
+      }
       this.turnActivities.observe({ method: "turn/started", params });
       if (Array.isArray(turn?.items)) for (const item of turn.items) {
         this.turnActivities.observe({ method: "item/completed", params: { threadId: params?.threadId, turnId: turn.id, item } });
@@ -123,9 +127,8 @@ export class NotificationDispatcher {
         });
       });
     }
-    if (turnLifecycle?.kind === "completed") {
-      await this.deps.notificationTurnService.handleTurnLifecycle(turnLifecycle);
-    }
+    const endingSession = turnLifecycle?.kind === "completed"
+      ? await this.deps.notificationTurnService.handleTurnLifecycle(turnLifecycle) : undefined;
     const statusUpdate = extractStatusUpdate(notification);
     if (statusUpdate?.kind === "clear" && compactionOnly) {
       statusUpdate.activity = "contextCompaction";
@@ -138,7 +141,8 @@ export class NotificationDispatcher {
         turnLifecycle?.kind === "completed" ? turnLifecycle.terminalState : undefined,
         turnLifecycle?.error,
         delivery.canRefreshStatus,
-        delivery.canSendActions
+        delivery.canSendActions,
+        endingSession
       );
     }
 

@@ -13,6 +13,8 @@ import type { TranscriptMessage } from "../shared/types.js";
 
 export type ThreadApiDependencies = {
   connect: () => Promise<void>;
+  includeRuntimeSnapshot?: boolean;
+  onResumed?: (threadId: string, result: unknown) => void;
   getObservedThreadSettings: (threadId: string) => AppServerThreadStatus | undefined;
   isUnknownMethodError: (error: unknown, method: string) => boolean;
   rememberThreadSettings: (threadId: string, result: unknown) => void;
@@ -35,9 +37,11 @@ export class CodexThreadApi {
     if (cwd) {
       params.cwd = cwd;
     }
+    if (this.deps.includeRuntimeSnapshot) params.initialTurnsPage = { limit: 3, sortDirection: "desc", itemsView: "full" };
     assertCurrent?.();
     const result = await this.deps.request("thread/resume", params, { timeoutMs });
     this.deps.rememberThreadSettings(threadId, result);
+    this.deps.onResumed?.(threadId, result);
     const displayPath = extractResumeDisplayPath(result);
     const messages = extractResumeMessages(result);
     logger.info("codex.thread.resume.result", { threadId, displayPath, messageCount: messages.length });

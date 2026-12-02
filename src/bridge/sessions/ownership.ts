@@ -88,6 +88,7 @@ export class SessionOwnershipService {
   }
 
   async reconcileIdleBridgeLease(session: SessionRecord): Promise<void> {
+    if (this.deps.codexClient.isSharedDaemon?.()) return;
     const lease = this.deps.store.getSessionLease(session.id);
     if (!lease || lease.state !== "active" || lease.ownerTurnId) return;
     if (this.deps.inFlightTurnIdByThread.has(session.codexThreadId)) return;

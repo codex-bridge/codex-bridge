@@ -7,13 +7,13 @@ import { messageAction } from "../messages/actions.js";
 import { createSessionActionCallback } from "./action-callbacks.js";
 import { SessionActivationError } from "./ownership.js";
 
-/** A successful resume, not a read-only status, proves that the writer is available. */
+/** Resume proves independent writer availability or attachment to the shared runtime. */
 export class ExternalSessionRecoveryService {
   private readonly probes = new Map<string, { version: number; result: Promise<number | null> }>();
 
   constructor(private readonly deps: {
     store: BridgeStore;
-    codexClient: Pick<CodexAppServerClient, "readThreadStatus" | "resumeThread">;
+    codexClient: Pick<CodexAppServerClient, "readThreadStatus" | "resumeThread"> & Partial<Pick<CodexAppServerClient, "isSharedDaemon">>;
     isRuntimeConnected: () => boolean;
     canReadThreadStatus: () => boolean;
     isBusy: (session: SessionRecord) => boolean;
@@ -46,7 +46,8 @@ export class ExternalSessionRecoveryService {
         { readOnly: true, timeoutMs: 5_000 });
       logger.info("bridge.session.external_probe", { sessionId: session.id, threadId: session.codexThreadId,
         activity: status.activity, activityType: status.activityType ?? null });
-      if (!isCurrent() || status.activity !== "idle") return null;
+      const canJoin = status.activity === "idle" || this.deps.codexClient.isSharedDaemon?.() && status.activity === "running";
+      if (!isCurrent() || !canJoin) return null;
       await this.deps.codexClient.resumeThread(session.codexThreadId, directory, () => {
         if (!isCurrent()) throw new Error("Session ownership changed during recovery.");
       }, 5_000);

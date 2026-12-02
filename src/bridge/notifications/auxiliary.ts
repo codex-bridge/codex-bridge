@@ -68,7 +68,7 @@ export class NotificationAuxiliaryService {
         const messageSpec = createMessage({
           kind: "system",
           session: { id: session.id, directory: this.deps.getSessionDirectory(session) },
-          body: [{ type: "text", text: "MCP request accepted by the server." }],
+          body: [{ type: "text", text: "MCP request resolved." }],
           actions: [helpAction()]
         });
         await this.deps.appendWorkflowMessage(session, () => this.deps.sendLongSpec(decision.telegramChatId, messageSpec),

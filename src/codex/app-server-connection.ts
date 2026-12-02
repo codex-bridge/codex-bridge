@@ -79,6 +79,8 @@ export class AppServerConnection {
     return this.active !== null;
   }
 
+  getGeneration(): number { return this.generation; }
+
   isInitialized(): boolean {
     return this.initialized;
   }

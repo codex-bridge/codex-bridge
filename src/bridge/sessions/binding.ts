@@ -34,6 +34,7 @@ export class SessionBindingService {
     getSessionDirectory: (session: SessionRecord) => string;
     notify: (event: SessionBindingEvent) => Promise<void>;
     onStateChanged?: (sourceId: string) => Promise<void>;
+    onAcquired?: (event: SessionBindingEvent) => Promise<void>;
     recoverExternalSession?: (session: SessionRecord) => Promise<number | null>;
   }) {}
 
@@ -129,6 +130,11 @@ export class SessionBindingService {
       for (const listener of this.listeners) {
         try { listener(event); } catch (error) { this.logDeliveryFailure(event, error); }
       }
+    }
+    for (const event of events) {
+      if (event.kind !== "acquired") continue;
+      try { await this.deps.onAcquired?.(event); }
+      catch (error) { this.logDeliveryFailure(event, error); }
     }
     for (const sourceId of new Set([...events.map((event) => event.sourceId),
       ...(replySourceId ? [replySourceId] : [])])) {

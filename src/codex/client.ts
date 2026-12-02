@@ -477,6 +477,8 @@ export class CodexAppServerClient {
       getObservedThreadSettings: (threadId) => this.threadRuntimeState.getObservedSettings(threadId),
       isUnknownMethodError: (error, method) => this.isUnknownMethodError(error, method),
       rememberThreadSettings: (threadId, result) => this.rememberThreadSettings(threadId, result),
+      includeRuntimeSnapshot: this.isSharedDaemon(),
+      onResumed: (threadId, result) => this.sharedSessions?.observeRuntimeSnapshot(threadId, result),
       request: (method, params, options) => this.request(method, params, options),
       requestKnownMethod: (method, params, options) => this.requestKnownMethod(
         method as AppServerKnownMethod,
@@ -577,6 +579,12 @@ export class CodexAppServerClient {
     return this.request(method, params, options);
   }
 
+  async restoreSharedThreads(threads: Array<{ threadId: string; turnId?: string }>): Promise<void> {
+    if (!this.sharedSessions) return;
+    this.sharedSessions.expect(threads);
+    await this.connect();
+  }
+
   isSharedDaemon(): boolean { return this.config?.codexTransport === "shared-daemon"; }
 
   async connect(): Promise<void> {
@@ -590,7 +598,11 @@ export class CodexAppServerClient {
       this.authReconnect.start();
       try {
         await this.connection.connect();
+        const connectionGeneration = this.connection.getGeneration();
         const failures = await this.sharedSessions?.restore() ?? [];
+        if (!this.connection.isInitialized() || connectionGeneration !== this.connection.getGeneration()) {
+          throw new Error("Codex connection was lost during subscription recovery.");
+        }
         if (generation !== this.closeGeneration) throw new Error("Codex connection was closed during recovery.");
         this.sharedSessions?.finish();
         if (this.sharedSessions) {

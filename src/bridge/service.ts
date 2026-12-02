@@ -25,7 +25,7 @@ import { WebAttentionService } from "../web/attention.js";
 import { WebMessageTransport } from "../web/transport.js";
 import { WebDecisionService } from "../web/decisions.js";
 import { WebAttachmentStorage } from "../web/attachments.js";
-import { NotificationDeliveryTargets, canDeliverSession } from "./notifications/delivery-target.js";
+import { NotificationDeliveryTargets, canDeliverSession, hasObservableSessionBinding } from "./notifications/delivery-target.js";
 import { SessionBindingService, bindingEventText } from "./sessions/binding.js";
 import { WEB_SOURCE_ID } from "../shared/source-address.js";
 import { SessionReader } from "./sessions/reader.js";
@@ -238,7 +238,10 @@ export class BridgeService {
     private readonly codexClient: CodexAppServerClient
   ) {
     const state = this.bridgeRuntimeState;
-    this.notificationDeliveryTargets = new NotificationDeliveryTargets(store, (threadId) => this.notificationSessionRouter.resolve(threadId));
+    this.notificationDeliveryTargets = new NotificationDeliveryTargets(store, (threadId) => this.notificationSessionRouter.resolve(threadId), session => {
+      if (!codexClient.isSharedDaemon?.()) return true;
+      return hasObservableSessionBinding(store, session);
+    });
     this.sessionPresentationService = new SessionPresentationService({
       codexClient,
       threadMetadataCache: this.threadMetadataCache,
@@ -301,6 +304,9 @@ export class BridgeService {
       inFlightTurnIdByThread: state.inFlightTurnIdByThread,
       getSessionDirectory: (session) => this.getSessionDirectory(session),
       onStateChanged: (sourceId) => this.updateConversationSession(sourceId),
+      onAcquired: async event => {
+        if (codexClient.isSharedDaemon?.()) await codexClient.resumeThread(event.threadId, event.directory);
+      },
       notify: async (event) => {
         if (event.sourceId === WEB_SOURCE_ID) return; // Web uses metadata-only SSE events.
         if (event.kind === "acquired" && !await this.sessionHandoffHistory.canDeliver(event)) return;
@@ -543,6 +549,7 @@ export class BridgeService {
       editMessageSpec: (chatId, messageId, messageSpec) => this.messageOperations.editMessageSpec(chatId, messageId, messageSpec)
     });
     this.notificationTurnService = new NotificationTurnService({
+      trackUnmappedTurns: !codexClient.isSharedDaemon?.(),
       preserveTurnLease: (id, change) => this.assistantReplies.preserveForTurnTransition(id, change),
       store,
       promoteSessionHandoff: (session) => this.sessionBindingService.promote(session),
@@ -1558,6 +1565,22 @@ export class BridgeService {
   }
 
   private async reconcileRecoveredTurnState(): Promise<void> {
+    if (this.codexClient.isSharedDaemon?.()) {
+      const threads: Array<{ threadId: string; turnId?: string }> = [];
+      const phases = new Map(this.store.listActiveProgressPhaseMessages().map(phase => [phase.codexThreadId, phase]));
+      for (const session of await this.store.listSessionsForPolling()) {
+        const lease = this.store.getSessionLease(session.id);
+        const binding = lease?.ownerBindingId ? this.store.getSessionBindingById(lease.ownerBindingId) : null;
+        if (!binding || !hasObservableSessionBinding(this.store, session)) continue;
+        const route = this.store.getActiveTurnRoute(session.codexThreadId);
+        const phase = phases.get(session.codexThreadId);
+        const turnId = route?.turnId ?? phase?.turnId;
+        this.notificationSessionRouter.remember(session);
+        threads.push({ threadId: session.codexThreadId, ...(turnId && turnId !== "unknown" ? { turnId } : {}) });
+      }
+      await this.codexClient.restoreSharedThreads(threads);
+      return;
+    }
     if (!this.canReadThreadStatus()) return;
 
     const candidates = new Map<string, {

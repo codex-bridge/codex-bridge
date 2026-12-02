@@ -1,0 +1,192 @@
+import assert from "node:assert/strict";
+import test, { type TestContext } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
+import type { Bot } from "grammy";
+import { BridgeService } from "../src/bridge/service.js";
+import { CodexAppServerClient } from "../src/codex/client.js";
+import { getCodexHomePath } from "../src/codex/auth-identity.js";
+import { logger } from "../src/logging/logger.js";
+import { telegramSourceId } from "../src/shared/telegram-address.js";
+import { BridgeStore } from "../src/store/index.js";
+import { setTelegramBudget } from "../src/telegram/delivery-budget.js";
+import { TelegramMessageTransport } from "../src/telegram/transport.js";
+import { testConfig } from "./bridge-test-config.js";
+import { unlimitedTelegramBudget } from "./fixtures/telegram-budget.js";
+import { daemonFixture, type Peer, type Rpc } from "./shared-daemon-fixture.js";
+
+logger.configureOutput({ console: "none", file: false });
+const unix = { skip: process.platform === "win32" };
+const group = "-100000001";
+const topicA = telegramSourceId(group, 101), topicB = telegramSourceId(group, 202);
+type Turn = { id: string; status: string; items: unknown[] };
+type Call = { method: string; args: unknown[] };
+
+async function until(predicate: () => boolean | Promise<boolean>) {
+  for (let i = 0; i < 200; i++) { if (await predicate()) return; await delay(10); }
+  assert.ok(await predicate(), "observable Bridge state was not reached");
+}
+
+async function fixture(t: TestContext) {
+  let peer: Peer | undefined;
+  const resumes: string[] = [];
+  const turns = new Map<string, Turn[]>();
+  const calls: Call[] = [], responses: Rpc[] = [];
+  let beforeResume: ((peer: Peer, threadId: string) => void) | undefined;
+  const server = await daemonFixture(t, (p, request) => {
+    peer = p;
+    if (!request.method) { responses.push(request); return; }
+    if (request.id === undefined) return;
+    const threadId = String(request.params?.threadId);
+    let result: unknown = {};
+    switch (request.method) {
+      case "initialize": result = { userAgent: "codex_bridge/0.173.0", codexHome: getCodexHomePath() }; break;
+      case "thread/resume":
+        resumes.push(threadId);
+        beforeResume?.(p, threadId);
+        assert.deepEqual(request.params?.initialTurnsPage, { limit: 3, sortDirection: "desc", itemsView: "full" });
+        result = { thread: { id: threadId, cwd: `/work/${threadId}`, status: { type: "active" } }, initialTurnsPage: { data: turns.get(threadId) ?? [] } };
+        break;
+      case "thread/read": result = { thread: { id: threadId, cwd: `/work/${threadId}`, status: { type: "active" } } }; break;
+      case "thread/queue/list": result = { data: [] }; break;
+    }
+    p.send({ id: request.id, result });
+  });
+  const store = new BridgeStore(":memory:");
+  const config = { ...testConfig(":memory:"), codexTransport: "shared-daemon", codexDaemonSocket: server.path, codexAppServerCommand: "unused" } as const;
+  const client = new CodexAppServerClient(config);
+  const service = new BridgeService(config, store, client);
+  // Version discovery is unrelated to this fully offline protocol/Telegram rehearsal.
+  t.mock.method((service as unknown as { versionUpdateNotifier: { start(): Promise<void> } }).versionUpdateNotifier, "start", async () => {});
+  let nextId = 1;
+  const bot = { api: Object.fromEntries(["sendRichMessage", "sendMessage", "editMessageText", "deleteMessage", "editMessageReplyMarkup", "sendChatAction"].map(method =>
+    [method, async (...args: unknown[]) => { calls.push({ method, args }); return { message_id: nextId++ }; }])) } as unknown as Bot;
+  setTelegramBudget(bot, unlimitedTelegramBudget());
+  service.registerMessageTransport(new TelegramMessageTransport(bot, text => text));
+  t.after(async () => { await client.close(); await service.shutdown(); store.close(); });
+  async function bind(source: string, threadId: string) {
+    const session = await store.upsertDiscoveredSession({ telegramChatId: source, codexThreadId: threadId, pathKey: `/work/${threadId}`, currentCwd: `/work/${threadId}` });
+    await store.setActiveSession(source, session.id);
+    store.claimSession(session.id, source);
+    return session;
+  }
+  function sent(text: string) {
+    return calls.filter(call => call.method === "sendRichMessage" && (call.args[1] as { markdown: string }).markdown.includes(text));
+  }
+  return { store, client, service, turns, resumes, calls, responses, bind, sent,
+    send: (event: unknown) => peer!.send(event), beforeResume: (fn: typeof beforeResume) => { beforeResume = fn; } };
+}
+
+function completed(threadId: string, turnId: string) {
+  return { method: "turn/completed", params: { threadId, turn: { id: turnId, status: "completed" } } };
+}
+
+function message(threadId: string, text: string, type = "agentMessage") {
+  return { method: "item/completed", params: { threadId, turnId: `turn-${threadId}`, item: { id: `${type}-${threadId}`, type,
+    ...(type === "userMessage" ? { content: [{ type: "text", text }] } : { text }) } } };
+}
+
+test("shared bootstrap restores private chat and independent Telegram topics, excluding unowned/inactive bindings", unix, async t => {
+  const f = await fixture(t);
+  for (const [source, thread] of [["123", "private"], [topicA, "topic-a"], [topicB, "topic-b"]]) {
+    await f.bind(source!, thread!);
+    f.turns.set(thread!, [{ id: `turn-${thread}`, status: "inProgress", items: [] }]);
+  }
+  await f.store.upsertDiscoveredSession({ telegramChatId: "456", codexThreadId: "unbound", pathKey: "/work/unbound" });
+  await f.bind("789", "inactive");
+  await f.store.clearActiveSession("789");
+  const archived = await f.bind("987", "archived");
+  await f.store.markSessionCodexArchived(archived.id);
+  await f.service.bootstrap();
+  await until(() => ["private", "topic-a", "topic-b"].every(id => f.store.getActiveTurnRoute(id)));
+  assert.deepEqual(f.resumes.sort(), ["private", "topic-a", "topic-b"]);
+  for (const thread of ["private", "topic-a", "topic-b"]) {
+    f.send(message(thread, `CLI input ${thread}`, "userMessage"));
+    f.send(message(thread, `CLI reply ${thread}`));
+    f.send(completed(thread, `turn-${thread}`));
+  }
+  await until(() => ["private", "topic-a", "topic-b"].every(id => f.sent(`CLI reply ${id}`).length === 1 && !f.store.getActiveTurnRoute(id)));
+  for (const [thread, chat, topic] of [["private", "123", undefined], ["topic-a", group, 101], ["topic-b", group, 202]]) {
+    for (const label of ["CLI input", "CLI reply"]) {
+      const sends = f.sent(`${label} ${thread}`);
+      assert.equal(sends.length, 1);
+      assert.equal(sends[0]!.args[0], chat);
+      assert.equal((sends[0]!.args[2] as { message_thread_id?: number }).message_thread_id, topic);
+    }
+  }
+});
+
+test("shared bootstrap settles the saved turn's actual completion before joining a newer CLI turn", unix, async t => {
+  const f = await fixture(t);
+  const session = await f.bind(topicA, "missed");
+  const binding = f.store.getSessionBinding(session.id, topicA)!;
+  f.store.recordTurnRoute({ turnId: "old", sessionId: session.id, codexThreadId: "missed", bindingId: binding.id, sourceId: topicA });
+  const phase = f.store.createProgressPhaseMessage({ sessionId: session.id, codexThreadId: "missed", turnId: "old", phaseKind: "called", sourceId: topicA,
+    platformMessageId: "42", directory: "/work/missed", text: "Called · missed\nlookup ×1" });
+  f.turns.set("missed", [{ id: "new", status: "inProgress", items: [] }, { id: "old", status: "completed", items: [{ id: "old-reply", type: "agentMessage", text: "Finished while offline" }] }]);
+  await f.service.bootstrap();
+  await until(() => f.store.getProgressPhaseMessage(phase.id)?.state === "phase_complete" && f.store.getActiveTurnRoute("missed")?.turnId === "new");
+  assert.equal(f.sent("Finished while offline").length, 1);
+  assert.equal(f.calls.some(call => JSON.stringify(call.args).includes("Interrupted")), false);
+  assert.equal(f.store.getActiveTurnRoute("missed")?.sourceId, topicA);
+});
+
+test("shared bootstrap retains accepted work after navigation and closes an offline completed turn without interruption", unix, async t => {
+  const f = await fixture(t);
+  const session = await f.bind("321", "accepted");
+  const binding = f.store.getSessionBinding(session.id, "321")!;
+  f.store.recordTurnRoute({ turnId: "offline", sessionId: session.id, codexThreadId: "accepted", bindingId: binding.id, sourceId: "321" });
+  const phase = f.store.createProgressPhaseMessage({ sessionId: session.id, codexThreadId: "accepted", turnId: "offline", phaseKind: "called", sourceId: "321",
+    platformMessageId: "43", directory: "/work/accepted", text: "Called · accepted\nlookup ×1" });
+  await f.bind("321", "selected");
+  f.turns.set("accepted", [{ id: "offline", status: "completed", items: [] }]);
+  await f.service.bootstrap();
+  await until(() => f.store.getProgressPhaseMessage(phase.id)?.state === "phase_complete");
+  assert.ok(f.resumes.includes("accepted"));
+  assert.equal(f.store.getActiveTurnRoute("accepted"), null);
+  assert.equal(f.store.getSelectedSessionId("321"), (await f.store.getSessionByThreadId("selected"))?.id);
+  assert.equal(f.calls.some(call => JSON.stringify(call.args).includes("Interrupted")), false);
+});
+
+test("shared external recovery joins a running CLI session despite early lifecycle events", unix, async t => {
+  const f = await fixture(t);
+  const session = await f.store.upsertDiscoveredSession({ telegramChatId: topicB, codexThreadId: "external", pathKey: "/work/external" });
+  const lease = f.store.markSessionExternalUnknown(session.id);
+  f.turns.set("external", [{ id: "cli-running", status: "inProgress", items: [] }]);
+  f.beforeResume((peer, threadId) => peer.send({ method: "turn/started", params: { threadId, turn: { id: "cli-running", status: "inProgress" } } }));
+  await f.service.bootstrap();
+  await f.service.requestSessionHandoff(topicB, session.id, lease.version);
+  await until(() => f.store.getActiveTurnRoute("external")?.turnId === "cli-running");
+  const owner = f.store.getSessionLease(session.id)!;
+  assert.equal(owner.state, "active");
+  assert.equal(f.store.getSessionBindingById(owner.ownerBindingId!)?.sourceId, topicB);
+  assert.equal(f.store.getActiveTurnRoute("external")?.sourceId, topicB);
+  assert.ok(f.resumes.length >= 2, "acquisition hydrates a fresh runtime snapshot after the recovery probe");
+});
+
+test("externally resolved approvals clear Telegram controls and MCP wording does not invent acceptance", unix, async t => {
+  const f = await fixture(t);
+  const session = await f.bind(topicA, "approval");
+  f.turns.set("approval", [{ id: "turn-approval", status: "inProgress", items: [] }]);
+  await f.service.bootstrap();
+  await until(() => Boolean(f.store.getActiveTurnRoute("approval")));
+  for (const [id, method, extra] of [
+    ["command", "item/commandExecution/requestApproval", { command: "pwd" }],
+    ["mcp", "mcpServer/elicitation/request", { mode: "form", message: "Continue?", requestedSchema: { type: "object", properties: {} } }]
+  ] as const) {
+    f.send({ id, method, params: { threadId: "approval", turnId: "turn-approval", itemId: id, ...extra } });
+    await until(async () => (await f.store.listPendingDecisions(session.id)).length === 1);
+    const decision = (await f.store.listPendingDecisions(session.id))[0]!;
+    const clears = f.calls.filter(call => call.method === "editMessageText").length;
+    f.send({ method: "serverRequest/resolved", params: { threadId: "approval", requestId: id } });
+    await until(async () => (await f.store.listPendingDecisions(session.id)).length === 0 && f.calls.filter(call => call.method === "editMessageText").length > clears);
+    const edit = f.calls.filter(call => call.method === "editMessageText").at(-1)!;
+    assert.equal(edit.args[0], group);
+    assert.equal(edit.args[1], Number(decision.telegramMessageId));
+    assert.equal((edit.args[3] as { reply_markup?: unknown }).reply_markup, undefined);
+    assert.equal(f.client.isApprovalPending(decision.approvalId), false);
+    await assert.rejects(f.client.resolveApproval(decision.approvalId, "accept", method), /original connection/);
+  }
+  assert.equal(f.sent("MCP request resolved.").length, 1);
+  assert.equal(f.sent("accepted by the server").length, 0);
+  assert.equal(f.responses.length, 0, "Bridge never answers an approval already resolved by another subscriber");
+});
