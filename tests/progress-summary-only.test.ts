@@ -125,7 +125,7 @@ test("late failures cannot revive or consume background admission for a suppress
   assert.deepEqual(f.writes, []);
 });
 
-test("restart recovery suppresses older pending Run sends instead of publishing them", async t => {
+test("restarting the delivery worker in one process still respects hidden Run policy", async t => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const f = await fixture(t, false, hiddenRunPolicy);
   await f.service.sendProgressMessage(f.session, event("run"), "turn");
@@ -139,7 +139,7 @@ test("restart recovery suppresses older pending Run sends instead of publishing 
   assert.equal(f.store.listPendingProgressPhaseFinalDelivery().length, 0);
 });
 
-test("previously suppressed Run history stays hidden when Telegram resumes statistics", async t => {
+test("restart forgets suppressed Run history and new observations use the current display policy", async t => {
   let policy: MessageRefreshPolicy = hiddenRunPolicy;
   const f = await fixture(t, false, policy);
   await f.service.sendProgressMessage(f.session, event("old"), "turn");
@@ -147,16 +147,18 @@ test("previously suppressed Run history stays hidden when Telegram resumes stati
   const old = f.store.getLatestProgressPhaseMessage("thread", "turn")!;
   assert.equal(old.deliveryState, "suppressed");
   policy = telegramRefreshPolicy;
+  await f.service.stop();
   const resumed = fixtureProgressService(f.store, (_id, spec, edit) => {
     f.writes.push({ id: "resumed", text: renderLegacyMessage(spec), edit });
   }, () => false, { getRefreshPolicy: () => policy });
   t.after(() => resumed.stop());
   await resumed.sendProgressMessage(f.session, event("old", "Run", true, true), "turn");
   await resumed.retryPendingFinalDeliveries();
-  assert.equal(f.store.getProgressPhaseMessage(old.id)!.deliveryState, "suppressed");
-  assert.deepEqual(f.writes, []);
+  assert.equal(f.store.getProgressPhaseMessage(old.id), null);
+  assert.equal(f.writes.length, 1);
+  assert.match(f.writes[0]!.text, /Failed ×1/);
   await resumed.sendProgressMessage(f.session, event("new"), "next-turn");
   await resumed.clearProgressMessageForThread("thread", { turnId: "next-turn" });
-  assert.equal(f.writes.length, 1);
-  assert.equal(f.writes[0]!.text, "Run · /project\nRun ×1 · Succeeded ×1");
+  assert.equal(f.writes.length, 2);
+  assert.equal(f.writes[1]!.text, "Run · /project\nRun ×1 · Succeeded ×1");
 });

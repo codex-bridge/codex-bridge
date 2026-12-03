@@ -197,7 +197,9 @@ also lets you release ownership back to external Codex when Bridge permits it.
 - Consecutive subdued Telegram activity records for the same session share a
   Worklog card even at normal load. The first entry is sent immediately; delivery
   pressure only delays later updates. Replies and interactive prompts remain
-  separate; temporary merged entries may be lost on restart.
+  separate. Restart freezes old temporary cards and drops their pending updates;
+  new events open fresh cards with fresh statistics. Conversation and task state
+  are retained.
 - Successful automatic approval reviews stay quiet. Review problems, approval
   requests and questions remain visible. MCP connection status appears as a
   separate subdued message before Actions, once per changed session state.

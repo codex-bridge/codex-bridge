@@ -81,6 +81,7 @@ test("Called failures survive storage and freeze the card before another same-to
       telegramChatId: "chat-1", codexThreadId: "thread-1", pathKey: "/workspace/project"
     });
     const service = new ProgressService({
+      discardPreviousRuntimeProgress: () => store.discardPreviousRuntimeProgress(),
       getActiveTurnRoute: thread => store.getActiveTurnRoute(thread),
       getProgressPhaseMessageForItem: (thread, turn, id) => store.getProgressPhaseMessageForItem(thread, turn, id),
       getProgressPhaseMessage: (id) => store.getProgressPhaseMessage(id),
@@ -197,6 +198,7 @@ test("a failed step freezes its Run phase and the next Run starts a fresh card",
       pathKey: "/workspace/project"
     });
     const service = new ProgressService({
+      discardPreviousRuntimeProgress: () => store.discardPreviousRuntimeProgress(),
       getActiveTurnRoute: thread => store.getActiveTurnRoute(thread),
       getProgressPhaseMessageForItem: (thread, turn, id) => store.getProgressPhaseMessageForItem(thread, turn, id),
       getProgressPhaseMessage: (id) => store.getProgressPhaseMessage(id),
@@ -261,6 +263,7 @@ test("Bridge connection failure creates a System card only when no activity phas
       pathKey: "/workspace/project"
     });
     const service = new ProgressService({
+      discardPreviousRuntimeProgress: () => store.discardPreviousRuntimeProgress(),
       getActiveTurnRoute: thread => store.getActiveTurnRoute(thread),
       getProgressPhaseMessageForItem: (thread, turn, id) => store.getProgressPhaseMessageForItem(thread, turn, id),
       getProgressPhaseMessage: (id) => store.getProgressPhaseMessage(id),
@@ -300,7 +303,7 @@ test("Bridge connection failure creates a System card only when no activity phas
   }
 });
 
-test("Run count includes initial send and successful replacements across restart", async () => {
+test("Run count resets after restart and counts only the new card and replacements", async () => {
   const store = new BridgeStore(":memory:");
   const edits: string[] = [];
   let failNextEdit = false;
@@ -309,6 +312,7 @@ test("Run count includes initial send and successful replacements across restart
       telegramChatId: "chat-1", codexThreadId: "thread-1", pathKey: "/workspace/project"
     });
     const makeService = () => new ProgressService({
+      discardPreviousRuntimeProgress: () => store.discardPreviousRuntimeProgress(),
       getActiveTurnRoute: thread => store.getActiveTurnRoute(thread),
       getProgressPhaseMessageForItem: (thread, turn, id) => store.getProgressPhaseMessageForItem(thread, turn, id),
       getProgressPhaseMessage: (id) => store.getProgressPhaseMessage(id),
@@ -346,17 +350,18 @@ test("Run count includes initial send and successful replacements across restart
     await service.sendProgressMessage(session, event({ label: "Run", toolName: "third", completed: false }));
     assert.equal(store.getActiveProgressPhaseMessage("thread-1", "turn-1")?.aggregate.run.updates, 1);
 
-    // A new service reads the persisted aggregate; its first event edits the existing card.
+    // A new service forgets the old aggregate; its first event creates a new card.
+    await service.stop();
     const restarted = makeService();
     await restarted.sendProgressMessage(session, event({ label: "Run", toolName: "fourth", completed: false }));
     await restarted.sendProgressMessage(session, event({ label: "Run", toolName: "fifth", completed: false }));
-    assert.equal(store.getActiveProgressPhaseMessage("thread-1", "turn-1")?.aggregate.run.updates, 3);
+    assert.equal(store.getActiveProgressPhaseMessage("thread-1", "turn-1")?.aggregate.run.updates, 1);
     await restarted.clearProgressMessageForThread("thread-1", { turnId: "turn-1" });
     const frozen = store.getLatestProgressPhaseMessage("thread-1", "turn-1");
-    assert.equal(frozen?.aggregate.run.updates, 3);
+    assert.equal(frozen?.aggregate.run.updates, 1);
     assert.equal(frozen?.aggregate.run.succeeded, 0);
     assert.equal(frozen?.aggregate.run.failed, 0);
-    assert.match(edits.at(-1) ?? "", /^Run · .*\nRun ×4 · Succeeded ×4$/);
+    assert.match(edits.at(-1) ?? "", /^Run · .*\nRun ×2 · Succeeded ×2$/);
   } finally {
     store.close();
   }

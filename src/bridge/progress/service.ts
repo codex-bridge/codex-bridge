@@ -29,6 +29,7 @@ type ProgressTerminal = "completed" | "failed" | "interrupted";
 type ProgressPreview = { spec: MessageSpec; text: string; failed: boolean };
 
 export type ProgressServiceDependencies = {
+  discardPreviousRuntimeProgress: () => void;
   getRefreshPolicy?: (sourceId: string) => MessageRefreshPolicy | undefined;
   waitForBackgroundRefresh?: (sourceId: string, sessionId: string, signal: AbortSignal) => Promise<boolean>;
   waitForThreadIdle?: (threadId: string, signal: AbortSignal) => Promise<boolean>;
@@ -95,6 +96,9 @@ export class ProgressService {
   private stopped = false;
 
   constructor(private readonly deps: ProgressServiceDependencies) {
+    // Old cards remain in chat. Forget only their temporary indexes before any
+    // recovery/events can reuse a phase, item owner or pending final delivery.
+    deps.discardPreviousRuntimeProgress();
     this.delivery = new PhaseDeliveryAdapter(deps);
     this.sequence = new WorkflowSequence(deps.getActiveTurnRoute, async (threadId, turnId) => {
       this.lastProgressByTurn.delete(this.turnKey(threadId, turnId));

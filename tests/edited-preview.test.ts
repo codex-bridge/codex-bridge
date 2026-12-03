@@ -75,6 +75,7 @@ async function fixture() {
   const sent: MessageSpec[] = [];
   const edited: Array<{ id: string; spec: MessageSpec }> = [];
   const restart = () => new ProgressService({
+    discardPreviousRuntimeProgress: () => store.discardPreviousRuntimeProgress(),
     getActiveTurnRoute: thread => store.getActiveTurnRoute(thread),
     getProgressPhaseMessageForItem: (thread, turn, id) => store.getProgressPhaseMessageForItem(thread, turn, id),
     getProgressPhaseMessage: (id) => store.getProgressPhaseMessage(id),
@@ -216,7 +217,7 @@ test("same-count changed diff edits the same card; item completion does not free
   } finally { store.close(); }
 });
 
-test("ordered edit rows preserve repeated files and distinct identical edits across restart", async () => {
+test("ordered edit rows start fresh after restart and preserve subsequent repeated files", async () => {
   const { store, session, service, restart, sent, edited } = await fixture();
   try {
     await service.sendProgressMessage(session, patchEvent("@@\n+one", "item/started", false, "first"));
@@ -226,14 +227,15 @@ test("ordered edit rows preserve repeated files and distinct identical edits acr
     await service.sendProgressMessage(session, patchEvent("@@\n+one", "item/completed", false, "second"));
     assert.equal(edited.length, 0);
     assert.equal(sent.length, 1);
+    await service.stop();
     const resumed = restart();
     await resumed.sendProgressMessage(session, patchEvent("@@\n+one", "item/completed", false, "second"));
     await resumed.sendProgressMessage(session, patchEvent("@@\n-old\n+new", "item/completed", false, "third"));
     await resumed.clearProgressMessageForThread("thread-1", { terminal: "completed", turnId: "turn-1" });
     const record = store.getLatestProgressPhaseMessage("thread-1", "turn-1")!;
-    assert.deepEqual(record.aggregate.fileEdits?.map((edit) => edit.itemId), ["first", "second", "third"]);
+    assert.deepEqual(record.aggregate.fileEdits?.map((edit) => edit.itemId), ["second", "third"]);
     assert.equal(renderLegacyMessage(edited.at(-1)!.spec), [
-      "Edited · /workspace/project", "src/a.ts (+1 -0)", "src/a.ts (+1 -0)", "src/a.ts (+1 -1)"
+      "Edited · /workspace/project", "src/a.ts (+1 -0)", "src/a.ts (+1 -1)"
     ].join("\n"));
     assert.deepEqual(record.aggregate.files, {});
     assert.doesNotMatch(JSON.stringify(record.aggregate), /diffPreview|@@|one|old|new/);
@@ -277,7 +279,7 @@ test("unconfirmed edits retain their chronological slot but not successful count
   } finally { store.close(); }
 });
 
-test("late completion updates the original Edited summary without reopening it, including after restart", async () => {
+test("a completion after restart opens a new Edited card without touching the old summary", async () => {
   const { store, session, service, restart, sent, edited } = await fixture();
   try {
     await service.sendProgressMessage(session, patchEvent("@@\n+code", "item/started"));
@@ -289,12 +291,15 @@ test("late completion updates the original Edited summary without reopening it, 
     const running = store.getActiveProgressPhaseMessage("thread-1", "turn-1")!;
     assert.equal(running.phaseKind, "run");
     assert.match(renderLegacyMessage(edited.at(-1)!.spec), /Unconfirmed/);
+    await service.stop();
     const resumed = restart();
     await resumed.sendProgressMessage(session, patchEvent("@@\n+code", "item/completed"));
-    assert.equal(sent.length, 2);
-    assert.equal(edited.at(-1)!.id, "1");
+    assert.equal(sent.length, 3);
+    assert.equal(edited.at(-1)!.id, "1", "no edit was made to either old card");
+    assert.equal(store.getProgressPhaseMessage(running.id), null);
+    await resumed.clearProgressMessageForThread("thread-1", { turnId: "turn-1" });
+    assert.equal(edited.at(-1)!.id, "3");
     assert.equal(renderLegacyMessage(edited.at(-1)!.spec), "Edited · /workspace/project\nsrc/a.ts (+1 -0)");
-    assert.equal(store.getActiveProgressPhaseMessage("thread-1", "turn-1")?.id, running.id);
     const editCount = edited.length;
     await resumed.sendProgressMessage(session, patchEvent("@@\n+code", "item/completed"));
     assert.equal(edited.length, editCount);

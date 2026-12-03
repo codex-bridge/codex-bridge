@@ -8,6 +8,7 @@ export function fixtureProgressService(store: BridgeStore, deliver: (id: string,
   shouldSkipCalledProgress = () => false, overrides: Partial<ProgressServiceDependencies> = {}) {
   let next = 0;
   return new ProgressService({
+    discardPreviousRuntimeProgress: () => store.discardPreviousRuntimeProgress(),
     getActiveTurnRoute: thread => store.getActiveTurnRoute(thread),
     getProgressPhaseMessageForItem: (thread, turn, id) => store.getProgressPhaseMessageForItem(thread, turn, id),
     getSessionDirectory: s => s.pathKey, getInFlightTurnId: () => null, shouldSkipCalledProgress,

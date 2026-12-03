@@ -102,6 +102,21 @@ pressure, the existing next-tick flush updates the same card. Replies, interacti
 specs, source/session/lease changes and the existing entry limit close the group.
 The write budget, size limits and chronological boundaries are unchanged.
 
+Temporary presentation belongs to one Bridge process. Constructing its progress
+service discards only the previous `progress_phase_messages` bookkeeping, before
+runtime recovery or notifications begin. This does not delete platform messages,
+conversation records, session ownership, turn routes or approvals. Old cards stay
+as last shown; unsent previews, pending summaries and counters may be lost. New
+observations, including late completions, open fresh phases and aggregate normally.
+Task recovery uses durable routing and Codex runtime state; missing presentation
+records never imply task success or failure. Working and Compact already keep
+their card identities in memory: after restart they create fresh cards when new
+observations arrive, without reconstructing missed history or unknown timing.
+Within a process, a transport reconnect is not a presentation reset. Telegram
+rejects activity edits whose aggregate snapshots were lost on restart or eviction,
+including real IDs that may anchor several logical entries. Standalone cards sent
+in this process can still change from interactive to subdued presentation.
+
 Startup initializes Bot identity with an explicit `getMe` and then removes the
 webhook with `drop_pending_updates: false`. Each idempotent operation allows at
 most three attempts for network failures, HTTP 429 or server errors. Local waits
@@ -184,7 +199,8 @@ editing its existing card until that thread's foreground notification queue drai
 Replies and approvals therefore do not await old-card summary edits. Native late
 results and retries still serialize with phase updates, re-read stored summaries
 and only edit the original IDs. Waiting is cancellable on shutdown; persisted
-pending summaries remain recoverable after restart. New block creation and new
+pending summaries can retry within the same process and are discarded at process
+restart. New block creation and new
 chronological messages keep their order. In-flight writes cannot be preempted.
 Old turns of one thread deliver summaries one at a time. A summary overtaken while
 waiting at the transport stays pending for the next idle period; this scheduling
@@ -219,7 +235,7 @@ Telegram hides Run phases, including their success and failure summaries. Events
 counts and phase boundaries remain stored; Called, Edited and Working retain
 their own display rules. The summary policy declares hidden phase kinds; final
 delivery marks them `suppressed` without writing to the platform. Late results
-and restart recovery do not resend suppressed records. Existing messages are
+do not resend suppressed records; process restart discards their indexes. Existing messages are
 not deleted. Slack/Web Run output is unchanged.
 
 Stored TG Run counts use distinct upstream execution item IDs, not displayed
@@ -229,8 +245,8 @@ explicit failures continue to aggregate even when nothing is shown during a phas
 
 The summary's first send is claimed durably before I/O. Unknown send outcomes and
 crashes during that first send are not automatically replayed. Known IDs retain
-in-place final-delivery retries. Unsent closed phases remain recoverable after
-restart. Old cards created before this policy are finalized in place. New summary
+in-place final-delivery retries within the same process. Process restart freezes
+old cards and drops unsent closed phases rather than recovering delivery. New summary
 creation uses the chronological queue; old-card edits continue to wait outside it
 for idle/background admission. Shared Telegram write budgets apply to both.
 

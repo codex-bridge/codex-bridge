@@ -793,6 +793,7 @@ export class BridgeService {
       requireMessageTransport: (chatId) => this.messageSender.requireTransport(chatId),
     });
     this.progressService = new ProgressService({
+      discardPreviousRuntimeProgress: () => store.discardPreviousRuntimeProgress(),
       getRefreshPolicy: source => this.messageSender.requireTransport(source).refreshPolicy,
       waitForBackgroundRefresh: (source, session, signal) => this.messageSender.requireTransport(source).waitForBackgroundRefresh?.(source, session, signal) ?? Promise.resolve(!signal.aborted),
       isThreadBusy: threadId => this.notificationQueue.hasPending(threadId),

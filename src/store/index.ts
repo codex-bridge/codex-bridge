@@ -435,6 +435,10 @@ export class BridgeStore {
     return this.progressPhaseMessageRepository.getActiveByTurn(codexThreadId, turnId);
   }
 
+  discardPreviousRuntimeProgress(): void {
+    this.progressPhaseMessageRepository.discardPreviousRuntime();
+  }
+
   listActiveProgressPhaseMessages(): ProgressPhaseMessageRecord[] {
     return this.progressPhaseMessageRepository.listActive();
   }

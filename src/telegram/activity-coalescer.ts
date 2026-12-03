@@ -29,6 +29,7 @@ export class TelegramActivityCoalescer {
   private readonly queue = new KeyedQueue();
   private readonly current = new Map<string, Batch>();
   private readonly entries = new Map<string, Entry>();
+  private readonly standalone = new Set<string>();
   private readonly removed = new Set<string>();
   private readonly batches = new Set<Batch>();
   private readonly stopping = new AbortController();
@@ -76,6 +77,9 @@ export class TelegramActivityCoalescer {
         this.batches.add(created);
         this.current.set(source, created);
         this.remember({ id: sent.message_id, spec, canSend: context.canSend, signal: options?.deliverySignal, batch: created });
+      } else if (sent) {
+        this.standalone.add(this.key(source, sent.message_id));
+        if (this.standalone.size > MAX_TRACKED) this.standalone.delete(this.standalone.values().next().value!);
       }
       return sent;
     });
@@ -85,7 +89,7 @@ export class TelegramActivityCoalescer {
     return this.queue.run(source, async () => {
       if (this.stopping.signal.aborted || options?.deliverySignal?.aborted || await options?.canSend?.() === false) return false;
       if (this.removed.has(this.key(source, id))) return false;
-      let entry = this.entries.get(this.key(source, id));
+      const entry = this.entries.get(this.key(source, id));
       if (entry && (spec.presentation !== "activity" || spec.actions.length)) {
         if (entry.signal?.aborted || !await entry.canSend()) return false;
         const batch = entry.batch;
@@ -108,20 +112,17 @@ export class TelegramActivityCoalescer {
         return true;
       }
       if (!entry) {
-        if (id.startsWith(PREFIX)) return false; // Restart/eviction cannot reconstruct another entry's card.
-        if (spec.presentation !== "activity" || spec.actions.length || !this.delay(source)) return this.deps.edit(source, id, spec, this.options(options));
-        const context = await this.context(source, spec);
-        if (!context) return false;
-        const batch: Batch = { source, context: context.key, physicalId: id, entries: [], dirty: true, unavailable: false };
-        entry = { id, spec, canSend: context.canSend, signal: options?.deliverySignal, batch };
-        this.batches.add(batch); this.remember(entry);
-      } else {
-        if (entry.batch.unavailable) return false;
-        const context = await this.context(source, spec);
-        if (!context || context.key !== entry.batch.context) return false;
-        entry.spec = spec; entry.canSend = context.canSend; entry.signal = options?.deliverySignal;
-        entry.batch.dirty = true;
+        // Restart/eviction loses all entry snapshots. Even a real ID may anchor
+        // several entries: replacing it would erase the rest of the old card.
+        if (id.startsWith(PREFIX) || (spec.presentation === "activity" && !spec.actions.length &&
+          !this.standalone.has(this.key(source, id)))) return false;
+        return this.deps.edit(source, id, spec, this.options(options));
       }
+      if (entry.batch.unavailable) return false;
+      const context = await this.context(source, spec);
+      if (!context || context.key !== entry.batch.context) return false;
+      entry.spec = spec; entry.canSend = context.canSend; entry.signal = options?.deliverySignal;
+      entry.batch.dirty = true;
       if (this.delay(source)) { this.schedule(entry.batch); return true; }
       return this.flush(entry.batch);
     });
@@ -168,7 +169,7 @@ export class TelegramActivityCoalescer {
     this.stopping.abort();
     for (const batch of this.batches) clearTimeout(batch.timer);
     await this.queue.drain();
-    this.current.clear(); this.entries.clear(); this.batches.clear(); this.removed.clear();
+    this.current.clear(); this.entries.clear(); this.standalone.clear(); this.batches.clear(); this.removed.clear();
   }
 
   private remember(entry: Entry): void {

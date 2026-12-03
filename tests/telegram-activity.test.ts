@@ -84,7 +84,7 @@ test("Telegram sends and edits activity footers with the same keyboard and notif
   }
 });
 
-test("Telegram activity falls back to an unbolded HTML title on a definite rich-format rejection", async () => {
+test("Telegram activity falls back to an unbolded HTML title on a definite rich-format rejection", async t => {
   const rejection = new GrammyError("format rejected", {
     ok: false, error_code: 400, description: "Bad Request: can't parse rich message"
   }, "sendRichMessage", {});
@@ -102,9 +102,13 @@ test("Telegram activity falls back to an unbolded HTML title on a definite rich-
       }
     } } as unknown as Bot;
     const transport = new TelegramMessageTransport(bot, (text) => text);
+    t.after(() => transport.stop());
     const spec = activity("Called", ["basic-memory.bm_read ×1"]);
-    if (operation === "send") await transport.sendMessageSpec("123", spec);
-    else await transport.editMessageSpec("123", "7", spec);
+    await transport.sendMessageSpec("123", spec);
+    if (operation === "edit") {
+      fallback.length = 0;
+      await transport.editMessageSpec("123", "7", spec);
+    }
     assert.equal(fallback.length, 1);
     assert.equal(fallback[0]!.content, "Called · /workspace/project\nbasic-memory.bm_read ×1");
     assert.equal(fallback[0]!.options.parse_mode, "HTML");

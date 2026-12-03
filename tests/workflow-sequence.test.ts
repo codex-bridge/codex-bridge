@@ -121,26 +121,21 @@ test("duplicate standalone notifications do not split a newer phase", async t =>
   assert.equal(f.latest().state, "active");
 });
 
-test("late Called completion updates its original phase, survives reconstruction and does not split new work", async t => {
+test("late Called completion in the same runtime updates its original phase without splitting new work", async t => {
   const f = await harness(t);
   await f.called("first"); const first = f.latest();
   await f.assistant(); await f.called("second"); const second = f.latest();
   const sends = f.sent.length;
-  // A new progress service reads ownership from the persisted aggregate, not its preview cache.
-  const progress = fixtureProgressService(f.store, (id, spec, edit) => {
-    assert.equal(edit, true); f.edits.push({ id, spec });
-  });
-  t.after(() => progress.stop());
-  const event = { threadId: "thread", itemId: "first", label: "Called", toolName: "demo.lookup", action: null,
-    target: null, input: null, changes: null, failed: true, completed: true, text: "Timed out" };
-  await progress.sendProgressMessage(f.session, event, "turn");
+  await f.called("first", true, true);
+  await new Promise(setImmediate);
   assert.equal(f.edits.at(-1)?.id, first.platformMessageId);
   assert.equal(f.store.getProgressPhaseMessage(first.id)?.state, "step_failed");
   assert.match(renderLegacyMessage(f.edits.at(-1)!.spec), /failed|Error: timeout/);
   assert.equal(f.latest().id, second.id); assert.equal(f.latest().state, "active");
   assert.equal(f.sent.length, sends);
   const count = f.edits.length;
-  await progress.sendProgressMessage(f.session, event, "turn");
+  await f.called("first", true, true);
+  await new Promise(setImmediate);
   assert.equal(f.edits.length, count, "duplicate completion does not inflate the old aggregate");
 });
 

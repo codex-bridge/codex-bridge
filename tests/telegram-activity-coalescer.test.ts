@@ -97,6 +97,43 @@ test("updates target their own logical entry without adding or summing different
   assert.doesNotMatch(text, /Run ×2|Run ×6|Run ×7/);
 });
 
+for (const delay of [0, 60_000]) test(`restart freezes both physical and logical activity IDs at delay ${delay}`, async t => {
+  let next = 0;
+  const cards = new Map<string, string>();
+  const make = () => new TelegramActivityCoalescer({
+    delay: () => delay,
+    send: async (_source, spec) => { const id = String(++next); cards.set(id, renderLegacyMessage(spec)); return { message_id: id }; },
+    edit: async (_source, id, spec) => { cards.set(id, renderLegacyMessage(spec)); return true; }
+  });
+  const first = make();
+  const physical = (await first.send("-1", activity("Run")))!.message_id;
+  const logical = (await first.send("-1", activity("Called")))!.message_id;
+  await first.boundary("-1");
+  const frozen = cards.get(physical);
+  assert.match(frozen!, /Run:\nRun\nCalled:\nCalled/);
+  await first.stop();
+  const resumed = make();
+  t.after(() => resumed.stop());
+  assert.equal(await resumed.edit("-1", physical, activity("Run", "late completion")), false);
+  assert.equal(await resumed.edit("-1", logical, activity("Called", "late completion")), false);
+  assert.equal(cards.get(physical), frozen);
+  const fresh = (await resumed.send("-1", activity("Run", "new observation")))!.message_id;
+  assert.notEqual(fresh, physical);
+  await resumed.send("-1", activity("Edited"));
+  await resumed.boundary("-1");
+  assert.match(cards.get(fresh)!, /Run:\nnew observation\nEdited:\nEdited/);
+  assert.equal(cards.get(physical), frozen);
+});
+
+test("a standalone interactive card can finish as activity in the same runtime", async t => {
+  const f = fixture(t, false);
+  const working = reply();
+  working.actions = [{ id: "interrupt", label: "Interrupt", callback: "interrupt" }];
+  const sent = await f.send(working);
+  assert.equal(await f.edit(sent!.message_id, activity("Working done")), true);
+  assert.match(renderLegacyMessage(f.writes.at(-1)!.spec), /Working done/);
+});
+
 test("sequences cannot cross a reply, session, lease generation or topic", async t => {
   const f = fixture(t);
   await f.send(activity("Run")); await f.send(activity("Called")); await f.send(reply());

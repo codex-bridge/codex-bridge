@@ -103,6 +103,11 @@ function asRecord(row: ProgressPhaseMessageRow): ProgressPhaseMessageRecord {
 export class ProgressPhaseMessageRepository {
   constructor(private readonly sqlite: InstanceType<typeof Database>) {}
 
+  /** Presentation bookkeeping is scoped to one Bridge process, not task recovery. */
+  discardPreviousRuntime(): void {
+    this.sqlite.prepare("DELETE FROM progress_phase_messages").run();
+  }
+
   getActiveByTurn(codexThreadId: string, turnId: string): ProgressPhaseMessageRecord | null {
     const row = this.sqlite.prepare(`
       SELECT * FROM progress_phase_messages
