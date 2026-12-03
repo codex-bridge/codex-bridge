@@ -87,9 +87,9 @@ test("a failed edit's deferred parent lookup is timed and never posts a fallback
   await assert.rejects(new SlackMessageTransport(client).editMessageSpec(source, "child", reply()), /request timeout/);
   assert.equal(records[0]!.outcome, "threw");
   assert.equal(records[0]!.totalMs, 10_000);
-  assert.deepEqual(records[0]!.apiCalls, [{ method: "chat.update", elapsedMs: 0, outcome: "threw", errorCode: "message_not_found" },
+  assert.deepEqual(records[0]!.apiCalls, [{ method: "chat.update", elapsedMs: 0, outcome: "threw", errorCode: "message_not_found", failure: { type: "Unknown" } },
     { method: "conversations.history", elapsedMs: 10_000,
-    outcome: "threw", errorCode: "ETIMEDOUT" }]);
+    outcome: "threw", errorCode: "ETIMEDOUT", failure: { type: "Error", code: "ETIMEDOUT" } }]);
 });
 
 test("edit failures preserve the original exception and root sends skip parent lookup", async t => {

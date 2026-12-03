@@ -2,8 +2,9 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { performance } from "node:perf_hooks";
 import { logger } from "../logging/logger.js";
+import { errorDiagnostics, type ErrorDiagnostic } from "../logging/error-diagnostics.js";
 
-type ApiTiming = { method: string; elapsedMs: number; outcome: "returned" | "threw"; errorCode?: string };
+type ApiTiming = { method: string; elapsedMs: number; outcome: "returned" | "threw"; errorCode?: string; failure?: ErrorDiagnostic };
 type TimingContext = { active: boolean; apiCalls: ApiTiming[]; retryWaitMs: number };
 
 export type DeliveryTimingInput = {
@@ -20,10 +21,14 @@ export function createDeliveryTiming(eventName: string, errorCode: (error: unkno
     const startedAt = performance.now();
     const context: TimingContext = { active: true, apiCalls: [], retryWaitMs: 0 };
     let outcome = "threw";
+    let failure: unknown;
     try {
       const result = await contexts.run(context, operation);
       outcome = result === null || result === false ? "unconfirmed" : "returned";
       return result;
+    } catch (error) {
+      failure = error;
+      throw error;
     } finally {
       const finishedAt = performance.now();
       context.active = false;
@@ -33,6 +38,7 @@ export function createDeliveryTiming(eventName: string, errorCode: (error: unkno
           ...(input.physicalChatId === undefined ? {} : { physicalChatId: input.physicalChatId, topicId: input.topicId ?? null }),
           deliveryId: randomUUID(), chatId: input.chatId, operation: input.operation, queued: input.queued,
           messageKind: input.messageKind ?? null, messageLabel: input.messageLabel ?? null, outcome,
+          ...(outcome === "threw" ? { failure: errorDiagnostics(failure) } : {}),
           queueWaitMs: milliseconds(startedAt - input.queuedAt), operationMs: milliseconds(finishedAt - startedAt),
           totalMs: milliseconds(finishedAt - input.queuedAt), apiCalls: context.apiCalls,
           retryWaitMs: milliseconds(context.retryWaitMs)
@@ -54,9 +60,11 @@ export function createDeliveryTiming(eventName: string, errorCode: (error: unkno
       outcome = "threw";
       throw error;
     } finally {
-      const code = errorCode(failure);
-      if (context.active) context.apiCalls.push({ method, elapsedMs: milliseconds(performance.now() - startedAt),
-        outcome, ...(code ? { errorCode: code } : {}) });
+      try {
+        const code = errorCode(failure);
+        if (context.active) context.apiCalls.push({ method, elapsedMs: milliseconds(performance.now() - startedAt),
+          outcome, ...(code ? { errorCode: code } : {}), ...(outcome === "threw" ? { failure: errorDiagnostics(failure) } : {}) });
+      } catch { /* Diagnostic extraction must preserve the original SDK result. */ }
     }
   }
 

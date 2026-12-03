@@ -95,6 +95,13 @@ entry. The existing physical-chat output scheduler remains responsible for rate
 limits. Shutdown stops polling and drains accepted updates before closing Bridge
 and the database. No middleware timeout abandons a still-running business action.
 
+Startup initializes Bot identity with an explicit `getMe` and then removes the
+webhook with `drop_pending_updates: false`. Each idempotent operation allows at
+most three attempts for network failures, HTTP 429 or server errors. Local waits
+are one and two seconds; server-directed waits up to five seconds are honored.
+Longer backoff hints, authentication errors and other permanent errors fail
+startup explicitly. Message sends do not inherit these retries.
+
 Non-polling API calls have a 10-second abort timeout, starting after quota admission, and preserve caller
 cancellation. `getUpdates` retains the runner's long-poll timeout and cancellation
 signal. This does not introduce retries for unknown write outcomes. Explicit
@@ -277,8 +284,11 @@ shared timing collector: `slack.delivery.timing` and `telegram.delivery.timing`.
 Telegram records the logical entry, physical chat and topic, message kind, physical
 queue wait, operation/total wall time, individual SDK-call time and retry wait.
 These transport measurements start at the transport entry, excluding earlier
-business orchestration and the shared message sender's logical-entry queue. They
-record no message bodies or API credentials. Logging failures preserve the actual
+business orchestration and the shared message sender's logical-entry queue. Their
+optional `failure` diagnostics retain bounded error types/codes, HTTP status,
+retry hints and SDK cause chains. Messages, URLs, stacks and SDK payloads are not
+copied into these diagnostics; established error/message log fields are retained
+at existing call sites. Logging failures preserve the actual
 delivery result; a skipped write is unconfirmed, not a successful send.
 
 ## Codex verification CLI
@@ -429,6 +439,11 @@ merging are independent of Bridge-to-Codex recovery. Pending approvals may
 be replayed by Codex with new local tokens. One unavailable subscription does not
 block others; its recovery notice is sent once per changed error to the valid
 binding. Recovery restores runtime state, not a gapless conversation log.
+An explicitly expected connection close transitions to disconnected and logs at
+info level. It still invalidates connection-local inputs and approvals and resets
+subagent tracking, without sending a false subagent-failure notice. Unexpected
+loss retains failed connection state and warning logs; shared Codex work may
+continue independently.
 After a full Bridge process restart, shared subscriptions are rebuilt from valid
 persisted bindings: the selected session or accepted work for that exact binding,
 and independently owned Web sessions. Unbound, inactive and archived sessions are

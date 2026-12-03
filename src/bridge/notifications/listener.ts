@@ -2,6 +2,7 @@ import { CodexAppServerClient, type AppServerNotification } from "../../codex/cl
 import { performance } from "node:perf_hooks";
 import { CodexThreadMetadataCache } from "../../codex/thread-metadata-cache.js";
 import { logger } from "../../logging/logger.js";
+import { errorDiagnostics } from "../../logging/error-diagnostics.js";
 import { KeyedQueue } from "../../shared/keyed-queue.js";
 import type { RuntimeState } from "../runtime/controller.js";
 import type { SessionRecord } from "../../shared/types.js";
@@ -68,14 +69,22 @@ export class NotificationListener {
         }
         if (notification.method === "bridge/connection/lost") {
           this.deps.clearUserInput?.();
-          if (this.deps.getRuntimeState() !== "disconnected" && this.deps.getRuntimeState() !== "failed") {
-            this.deps.setRuntimeState("failed");
+          const expected = (notification.params as { expected?: boolean } | undefined)?.expected === true;
+          if (expected) {
+            const state = this.deps.getRuntimeState();
+            if (state === "connected" || state === "connecting") this.deps.setRuntimeState("disconnecting");
+            if (this.deps.getRuntimeState() !== "disconnected") this.deps.setRuntimeState("disconnected");
+            logger.info("bridge.runtime.disconnected", { expected: true });
+          } else {
+            if (this.deps.getRuntimeState() !== "disconnected" && this.deps.getRuntimeState() !== "failed") {
+              this.deps.setRuntimeState("failed");
+            }
+            logger.warn("bridge.runtime.connection_lost", { expected: false });
           }
-          logger.warn("bridge.runtime.connection_lost");
           for (const pending of this.deps.earlyApprovals.values()) clearTimeout(pending.timer);
           this.deps.earlyApprovals.clear();
           const routes = this.deps.subagents.reset();
-          for (const sessionId of new Set(routes.map((route) => route.sessionId))) {
+          for (const sessionId of expected ? [] : new Set(routes.map((route) => route.sessionId))) {
             void this.deps.store.getSessionById(sessionId).then(async (session) => {
               if (session) {
                 const text = "Subagent monitoring disconnected. Progress may be missing; previous approvals are no longer valid.";
@@ -143,7 +152,9 @@ export class NotificationListener {
           .catch((error) => {
             logger.error("bridge.notification.unhandled", {
               method: notification.method,
-              error: error instanceof Error ? error.message : String(error)
+              error: error instanceof Error ? error.message : String(error),
+              threadId: params?.threadId,
+              failure: errorDiagnostics(error)
             });
           });
       });

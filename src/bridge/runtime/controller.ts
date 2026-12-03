@@ -6,7 +6,7 @@ export type RuntimeState =
   | "failed";
 
 const ALLOWED_TRANSITIONS: Record<RuntimeState, ReadonlySet<RuntimeState>> = {
-  connecting: new Set(["connected", "failed"]),
+  connecting: new Set(["connected", "disconnecting", "failed"]),
   connected: new Set(["disconnecting", "failed"]),
   disconnecting: new Set(["disconnected", "failed"]),
   disconnected: new Set(["connecting"]),

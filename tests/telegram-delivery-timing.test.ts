@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
-import { GrammyError, type Bot } from "grammy";
+import { GrammyError, HttpError, type Bot } from "grammy";
+import type { ErrorDiagnostic } from "../src/logging/error-diagnostics.js";
+import { createDeliveryTiming } from "../src/shared/delivery-timing.js";
 import { TelegramMessageTransport } from "../src/telegram/transport.js";
 import { TelegramApiScheduler } from "../src/telegram/api-scheduler.js";
 import { createMessage } from "../src/bridge/messages/factory.js";
@@ -9,8 +11,8 @@ import { logger } from "../src/logging/logger.js";
 
 logger.configureOutput({ console: "none", file: false });
 type Timing = { chatId: string; physicalChatId: string; topicId: number; messageKind: string; operation: string;
-  queueWaitMs: number; operationMs: number; totalMs: number; retryWaitMs: number; outcome: string;
-  apiCalls: Array<{ method: string; errorCode?: string; outcome: string; elapsedMs: number }> };
+  queueWaitMs: number; operationMs: number; totalMs: number; retryWaitMs: number; outcome: string; failure?: ErrorDiagnostic;
+  apiCalls: Array<{ method: string; errorCode?: string; outcome: string; elapsedMs: number; failure?: ErrorDiagnostic }> };
 function capture(t: test.TestContext) {
   const logs: Timing[] = [];
   t.mock.method(logger, "info", (event: string, data: unknown) => { if (event === "telegram.delivery.timing") logs.push(data as Timing); });
@@ -82,4 +84,27 @@ test("timing logging failures preserve both successful sends and original reques
   assert.deepEqual(await transport.sendMessageSpec("123", spec), { message_id: "8" });
   failure = new Error("unknown request outcome");
   await assert.rejects(transport.sendMessageSpec("123", spec), error => error === failure);
+});
+
+test("unknown send diagnostics expose network causes without retrying or logging SDK payloads", async t => {
+  const logs = capture(t);
+  let attempts = 0;
+  const failure = Object.assign(new HttpError("PRIVATE_TOKEN", Object.assign(new Error(privateText), { code: "ECONNRESET" })),
+    { payload: { text: privateText, token: "PRIVATE_TOKEN" } });
+  const bot = { api: { sendRichMessage: async () => { attempts++; throw failure; } } } as unknown as Bot;
+  await assert.rejects(new TelegramMessageTransport(bot, text => text).sendMessageSpec("123", spec), error => error === failure);
+  assert.equal(attempts, 1);
+  assert.equal(logs[0]!.outcome, "threw");
+  assert.deepEqual(logs[0]!.failure, { type: "HttpError", causes: [{ type: "Error", code: "ECONNRESET" }] });
+  assert.deepEqual(logs[0]!.apiCalls[0]!.failure, logs[0]!.failure);
+  assert.equal(JSON.stringify(logs).includes(privateText), false);
+  assert.equal(JSON.stringify(logs).includes("PRIVATE_TOKEN"), false);
+});
+
+test("a failing diagnostic extractor cannot replace the SDK success or original error", async () => {
+  const timing = createDeliveryTiming("test.delivery.timing", () => { throw new Error("Extractor failed"); });
+  const input = { chatId: "123", queued: false, queuedAt: performance.now(), operation: "send" };
+  assert.equal(await timing.timeDelivery(input, () => timing.timeApi("send", async () => 42)), 42);
+  const original = new Error("Original request outcome unknown");
+  await assert.rejects(timing.timeDelivery(input, () => timing.timeApi("send", async () => { throw original; })), error => error === original);
 });

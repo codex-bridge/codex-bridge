@@ -7,6 +7,7 @@ import { createMessage, messageContextForSession } from "../bridge/messages/fact
 import { helpAction, sessionAction } from "../bridge/messages/actions.js";
 import type { MessageSpec } from "../bridge/messages/types.js";
 import { logger } from "../logging/logger.js";
+import { errorDiagnostics } from "../logging/error-diagnostics.js";
 import { createTelegramInteractionContext } from "./interactions/context.js";
 import { createTelegramHelpMessage } from "./interactions/help.js";
 import { dispatchTelegramInteraction } from "./interactions/router.js";
@@ -384,10 +385,9 @@ export function buildTelegramBot(config: AppConfig, service: BridgeTelegramBotPo
   });
 
   bot.catch((error) => {
-    const message =
-      error.error instanceof Error ? error.error.message : String(error.error);
     logger.error("telegram.bot.error", {
-      message,
+      message: error.error instanceof Error ? error.error.message : String(error.error),
+      failure: errorDiagnostics(error.error),
       updateId: error.ctx.update.update_id
     });
   });

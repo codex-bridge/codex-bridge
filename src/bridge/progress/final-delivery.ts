@@ -1,5 +1,6 @@
 import type { ProgressPhaseDeliveryState, ProgressPhaseMessageRecord } from "../../shared/types.js";
 import { logger } from "../../logging/logger.js";
+import { errorDiagnostics } from "../../logging/error-diagnostics.js";
 import { createMessage } from "../messages/factory.js";
 import { truncateTemporaryMessageSpec } from "../messages/temporary.js";
 import { createProgressPhaseSummarySpec } from "../renderers/progress.js";
@@ -107,9 +108,11 @@ export class FinalProgressDelivery {
         const sent = await this.delivery.send(record.sourceId, summary, { deliverySignal: this.idleCancellation.signal });
         this.deps.mark(sent ? { id, deliveryState: "synced", platformMessageId: sent.messageId }
           : { id, deliveryState: "send_unknown" });
-      } catch {
+      } catch (error) {
         this.deps.mark({ id, deliveryState: "send_unknown" });
-        logger.warn("bridge.progress.summary_send_unknown", { phaseId: id });
+        logger.warn("bridge.progress.summary_send_unknown", { phaseId: id, sessionId: record.sessionId,
+          threadId: record.codexThreadId, turnId: record.turnId, sourceId: record.sourceId,
+          failure: errorDiagnostics(error) });
       }
       return;
     }

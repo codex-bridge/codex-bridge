@@ -2,6 +2,7 @@ import { BridgeService } from "./bridge/service.js";
 import { CodexAppServerClient } from "./codex/client.js";
 import { loadConfig } from "./config/index.js";
 import { logger } from "./logging/logger.js";
+import { errorDiagnostics } from "./logging/error-diagnostics.js";
 import { cleanupSlackAttachments } from "./slack/attachments.js";
 import { buildSlackBot } from "./slack/bot.js";
 import { BridgeStore } from "./store/index.js";
@@ -75,7 +76,7 @@ async function main(): Promise<void> {
     telegramAttachmentCleanupTimer.unref();
     telegramPolling = await startTelegramPolling(bot);
     void telegramPolling.task.catch((error) => {
-      logger.error("telegram.polling.failed", { error: error instanceof Error ? error.message : String(error) });
+      logger.error("telegram.polling.failed", { error: error instanceof Error ? error.message : String(error), failure: errorDiagnostics(error) });
       process.exit(1);
     });
     logger.info("app.telegram.ready");
@@ -124,7 +125,8 @@ async function main(): Promise<void> {
 
 void main().catch((error) => {
   logger.error("app.fatal", {
-    error: error instanceof Error ? error.message : String(error)
+    error: error instanceof Error ? error.message : String(error),
+    failure: errorDiagnostics(error)
   });
   process.exit(1);
 });
