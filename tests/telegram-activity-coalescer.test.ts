@@ -53,11 +53,11 @@ test("twenty congested activity records become one card plus one edit before the
   await f.send(reply());
   assert.deepEqual(f.writes.map(w => [w.id, w.edit]), [["1", false], ["1", true], ["2", false]]);
   const merged = f.writes[1]!.spec;
-  assert.equal(merged.title, "Work log · /project"); assert.equal(merged.presentation, "activity");
+  assert.equal(merged.title, "Worklog · /project"); assert.equal(merged.presentation, "activity");
   const text = renderLegacyMessage(merged);
-  assert.match(text, /^Work log · \/project\n\nRun:\nrecord 0\n\nCalled:\nrecord 1/);
+  assert.match(text, /^Worklog · \/project\n\nRun:\nrecord 0\n\nCalled:\nrecord 1/);
   const rendered = renderTelegramMessageSpec(merged);
-  assert.match(rendered.markdown, /^<footer>Work log · \/project<br><br>Run:<br>record 0<br><br>Called:/);
+  assert.match(rendered.markdown, /^<footer>Worklog · \/project<br><br>Run:<br>record 0<br><br>Called:/);
   assert.equal(rendered.html, text, "HTML fallback retains the same group spacing");
   let position = -1;
   for (let i = 0; i < 20; i++) { const next = text.indexOf(`record ${i}`, position + 1); assert.ok(next > position); position = next; }

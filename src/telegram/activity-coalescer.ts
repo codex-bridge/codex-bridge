@@ -211,7 +211,7 @@ export class TelegramActivityCoalescer {
     if (!entries.length) { batch.dirty = false; return true; }
     const first = entries[0]!.spec;
     const spec = entries.length === 1 ? first : truncateTemporaryMessageSpec(createActivityMessage({
-      kind: "progress", titleLabel: "Work log", session: first.session!,
+      kind: "progress", titleLabel: "Worklog", session: first.session!,
       body: entries.flatMap(entry => [{ type: "heading" as const, text: `\n${entry.spec.activityLabel ?? entry.spec.title}:` }, ...entry.spec.body])
     }));
     const canSend = async () => (await Promise.all(entries.map(eligible))).every(Boolean);
