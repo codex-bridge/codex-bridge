@@ -63,15 +63,25 @@ test("twenty congested activity records become one card plus one edit before the
   for (let i = 0; i < 20; i++) { const next = text.indexOf(`record ${i}`, position + 1); assert.ok(next > position); position = next; }
 });
 
-test("normal load preserves separate cards and later pressure starts merging", async t => {
+test("normal load merges consecutive activity immediately on the next flush and pressure changes retain the same card", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   const f = fixture(t, false);
   const first = await f.send(activity("Run")), second = await f.send(activity("Called"));
-  assert.equal(first!.message_id, "1"); assert.equal(second!.message_id, "2");
+  assert.equal(first!.message_id, "1"); assert.equal(first!.deferred, undefined);
+  assert.match(second!.message_id, /^tg-activity:/); assert.equal(second!.deferred, true);
+  assert.equal(f.writes.length, 1, "first entry is already visible; a following entry does not create another card");
+  t.mock.timers.tick(1); await new Promise(setImmediate);
+  assert.equal(f.writes.length, 2); assert.equal(f.writes[1]!.id, "1");
+  assert.match(renderLegacyMessage(f.writes[1]!.spec), /Run:\nRun\nCalled:\nCalled/);
   f.busy(true);
   const third = await f.send(activity("Edited"));
   assert.match(third!.message_id, /^tg-activity:/); assert.equal(f.writes.length, 2);
-  await f.send(reply()); assert.equal(f.writes[2]!.id, "2");
-  assert.doesNotMatch(renderLegacyMessage(f.writes[2]!.spec), /Run/);
+  f.busy(false);
+  await f.send(activity("Hook"));
+  await f.send(reply());
+  assert.equal(f.writes[2]!.id, "1");
+  assert.match(renderLegacyMessage(f.writes[2]!.spec), /Run:\nRun\nCalled:\nCalled\nEdited:\nEdited\nHook:\nHook/);
+  assert.equal(f.writes[3]!.edit, false);
 });
 
 test("updates target their own logical entry without adding or summing different stages", async t => {
@@ -185,7 +195,7 @@ test("physical-group soft pressure is shared across topics and does not alter ha
   now += 60_000; assert.equal(budget.activityDelay("-1"), 0);
 });
 
-test("the Telegram transport performs three SDK writes for a congested twenty-entry sequence and reply", async t => {
+for (const initialWrites of [0, 12]) test(`the Telegram transport performs three SDK writes for a ${initialWrites ? "congested" : "normal"} twenty-entry sequence and reply`, async t => {
   let now = 100_000, nextId = 0;
   const calls: Array<{ operation: string; id?: number; text: string }> = [];
   const bot = { api: {
@@ -193,7 +203,7 @@ test("the Telegram transport performs three SDK writes for a congested twenty-en
     editMessageText: async (_chat: string, id: number, text: { markdown: string }) => { calls.push({ operation: "edit", id, text: text.markdown }); return true; }
   } } as unknown as Bot;
   const budget = new TelegramDeliveryBudget({ now: () => now, sleep: async () => {} });
-  for (let i = 0; i < 12; i++) { budget.tryAcquire("-1"); now += 1_000; }
+  for (let i = 0; i < initialWrites; i++) { budget.tryAcquire("-1"); now += 1_000; }
   setTelegramBudget(bot, budget);
   const transport = new TelegramMessageTransport(bot, text => text); t.after(() => transport.stop());
   const ids: string[] = [];

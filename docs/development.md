@@ -95,6 +95,13 @@ entry. The existing physical-chat output scheduler remains responsible for rate
 limits. Shutdown stops polling and drains accepted updates before closing Bridge
 and the database. No middleware timeout abandons a still-running business action.
 
+Consecutive activity specs without actions share a Worklog card for the same
+session and delivery-lease generation at every load level. The first entry sends
+immediately. Pressure controls only when buffered entries are flushed; without
+pressure, the existing next-tick flush updates the same card. Replies, interactive
+specs, source/session/lease changes and the existing entry limit close the group.
+The write budget, size limits and chronological boundaries are unchanged.
+
 Startup initializes Bot identity with an explicit `getMe` and then removes the
 webhook with `drop_pending_updates: false`. Each idempotent operation allows at
 most three attempts for network failures, HTTP 429 or server errors. Local waits

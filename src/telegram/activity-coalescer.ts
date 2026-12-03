@@ -58,7 +58,7 @@ export class TelegramActivityCoalescer {
         return this.deps.send(source, spec, { ...this.options(options), canSend: async () => false });
       }
       const previous = this.current.get(source);
-      if (previous && (!context || previous.context !== context.key || !this.delay(source) || previous.entries.length >= MAX_ENTRIES)) {
+      if (previous && (!context || previous.context !== context.key || previous.entries.length >= MAX_ENTRIES)) {
         await this.flush(previous);
         this.current.delete(source);
       }
