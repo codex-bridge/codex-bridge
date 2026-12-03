@@ -212,7 +212,7 @@ export class TelegramActivityCoalescer {
     const first = entries[0]!.spec;
     const spec = entries.length === 1 ? first : truncateTemporaryMessageSpec(createActivityMessage({
       kind: "progress", titleLabel: "Worklog", session: first.session!,
-      body: entries.flatMap(entry => [{ type: "heading" as const, text: `\n${entry.spec.activityLabel ?? entry.spec.title}:` }, ...entry.spec.body])
+      body: entries.flatMap(entry => [{ type: "heading" as const, text: `${entry.spec.activityLabel ?? entry.spec.title}:` }, ...entry.spec.body])
     }));
     const canSend = async () => (await Promise.all(entries.map(eligible))).every(Boolean);
     try {
