@@ -1,15 +1,37 @@
 # Codex compatibility and verification scope
 
-The current protocol baseline is Codex CLI **0.172.0**, checked on **2026-11-25**.
-Use the `0.172` family (`>=0.172.0 <0.173.0`) as the recommended range; only
-`0.172.0` was exercised. Retained compatibility code for older versions is not
+The current protocol baseline is Codex CLI **0.173.0**, checked on **2026-12-03 UTC**.
+Use the `0.173` family (`>=0.173.0 <0.174.0`) as the recommended range; only
+`0.173.0` was exercised in this refresh. Retained compatibility code for older versions is not
 evidence that every newer Bridge feature works on those versions.
 
-## 0.172 integration scope
+## 0.173 integration scope
 
-The 0.172 refresh verified 192 client requests, 89 notifications, 10 server
-requests and 19 ThreadItem kinds. Independent parser discovery matched the
-bindings. Existing config/list/capability reads and streaming search were
+The 0.173 refresh verified 192 client requests, 89 notifications, 10 server
+requests and 19 ThreadItem kinds, unchanged from 0.172. Independent parser
+discovery matched the generated experimental bindings. Isolated native 0.173
+App Server checks validated config/list/capability reads and the optional
+`fs/getMetadata.sizeBytes` response. A local fake Responses provider verified
+two shared clients, native user-input echo suppression and subscription recovery
+while a turn continued. After the CLI upgrade, config and thread-list reads also
+passed against the already-running macOS 0.173 daemon without restarting it or
+the production Bridge. No paid model or real chat-platform messages were sent.
+
+Reviewed field changes include optional Hook `onFailure`, an OAuth startup target,
+and a non-null assessment for explicit Guardian review. Bridge does not consume
+the removed `client_search_provider` config hint. The dedicated startup OAuth
+notification is not a new ordinary session notification.
+
+`additionalContext` now explicitly preserves the current set when omitted or
+null, replaces it when supplied, and clears it for `{}`. Bridge file-delivery
+grants still expire at turn end, but old instruction text may remain when the
+same session continues without a new file-delivery context. Context cleanup is
+a separate follow-up; this refresh does not clear other clients' context or
+claim to have fixed that behavior.
+
+## Earlier integration evidence
+
+In the 0.172 refresh, config/list/capability reads and streaming search were
 exercised against an isolated CLI. Two deterministic local-model turns retained
 one session while switching Sol to Astra from the latest configuration.
 A temporary default-provider write succeeded; the existing thread retained its
@@ -93,8 +115,10 @@ not certification of every provider, operating system or network path.
 
 ## Rechecking a CLI upgrade
 
-Use the pinned Node/Yarn toolchain. Read-only verification starts an independent
-app-server; it does not send a turn or alter Bridge state:
+Use the pinned Node/Yarn toolchain. Read-only verification uses the configured
+transport (shared-daemon by default on macOS/Linux); it does not send a turn or
+alter Bridge state. Select `CODEX_TRANSPORT=stdio` and a temporary `CODEX_HOME`
+for an independent, isolated App Server check:
 
 ```bash
 codex --version

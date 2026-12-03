@@ -383,8 +383,9 @@ to shared-daemon; Windows defaults to stdio. Core interactions include:
 - server-initiated approval and MCP elicitation requests.
 
 `CODEX_TRANSPORT=shared-daemon` is the default local connection on macOS/Linux,
-validated with isolated Codex 0.172.0 probes and dedicated macOS Web/CLI tests
-against daemon 0.173.0 with CLI 0.172.0. The transport factory keeps JSON-RPC
+validated with an isolated native Codex 0.173.0 dual-client probe. Earlier dedicated
+macOS Web/CLI tests used daemon 0.173.0 with CLI 0.172.0; upgrading the CLI to
+0.173.0 also passed read-only shared-connection verification. The transport factory keeps JSON-RPC
 initialization, requests, errors and notifications shared; stdio owns its child,
 while shared-daemon connects over WebSocket to an existing private Unix socket.
 The existing generic `websocket` option is still unimplemented and fails explicitly.

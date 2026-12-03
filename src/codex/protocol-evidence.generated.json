@@ -1,6 +1,6 @@
 {
-  "version": "0.172.0",
-  "generatedAt": "2026-12-02",
+  "version": "0.173.0",
+  "generatedAt": "2026-12-03",
   "includesExperimental": true,
   "schemaMethods": {
     "request": [
@@ -864,18 +864,18 @@
   },
   "liveVerification": {
     "server/diagnostics": {
-      "version": "0.172.0",
-      "verifiedAt": "2026-11-25",
+      "version": "0.173.0",
+      "verifiedAt": "2026-12-03",
       "scenario": "read-only capabilities"
     },
     "configRequirements/read": {
-      "version": "0.172.0",
-      "verifiedAt": "2026-11-25",
+      "version": "0.173.0",
+      "verifiedAt": "2026-12-03",
       "scenario": "read-only capabilities"
     },
     "modelProvider/capabilities/read": {
-      "version": "0.172.0",
-      "verifiedAt": "2026-11-25",
+      "version": "0.173.0",
+      "verifiedAt": "2026-12-03",
       "scenario": "read-only capabilities"
     }
   },

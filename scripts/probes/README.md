@@ -68,7 +68,7 @@ New activity data is stored in the existing aggregate JSON and phase-kind text c
 ## Shared daemon transport probe
 
 Run `BRIDGE_LOG_INSTANCE=test node --import tsx scripts/probes/probe-shared-daemon.ts`
-with the pinned Node runtime and Codex 0.172.0 available on PATH. This Unix-only
+with the pinned Node runtime and Codex 0.173.0 available on PATH. This Unix-only
 probe starts its own temporary App Server, isolated Codex home and loopback fake
 Responses provider. It does not start/stop the user daemon or call a paid model.
 The result checks two clients sharing a thread, native user-input echo identity,

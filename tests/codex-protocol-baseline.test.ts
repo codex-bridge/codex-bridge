@@ -8,10 +8,10 @@ import {
   getAppServerMethodCapability
 } from "../src/codex/protocol-registry.js";
 
-test("Codex 0.172.0 inventory covers the generated protocol and independent runtime discovery", () => {
+test("Codex 0.173.0 inventory covers the generated protocol and independent runtime discovery", () => {
   const evidence = APP_SERVER_PROTOCOL_EVIDENCE;
-  assert.equal(APP_SERVER_PROTOCOL_PROBE.codexCliVersion, "0.172.0");
-  assert.equal(evidence.version, "0.172.0");
+  assert.equal(APP_SERVER_PROTOCOL_PROBE.codexCliVersion, "0.173.0");
+  assert.equal(evidence.version, "0.173.0");
   assert.equal(evidence.includesExperimental, true);
   assert.equal(evidence.schemaMethods.request.length, 192);
   assert.equal(evidence.schemaMethods.serverRequest.length, 10);
@@ -28,7 +28,7 @@ test("Codex 0.172.0 inventory covers the generated protocol and independent runt
     "configRequirements/read", "modelProvider/capabilities/read", "server/diagnostics"
   ]);
   for (const verification of Object.values(evidence.liveVerification)) {
-    assert.equal(verification.version, "0.172.0");
+    assert.equal(verification.version, "0.173.0");
     assert.equal(verification.scenario, "read-only capabilities");
   }
 });
@@ -51,7 +51,7 @@ test("provider reads are integrated while unrelated configuration and plan-hando
   }
 });
 
-test("new account, sampling, memory and guardian requests are classified without claiming integration", () => {
+test("account, sampling, memory and guardian requests are classified without claiming integration", () => {
   for (const [method, group] of [
     ["account/gcp/setup", "account"],
     ["accountSession/list", "account"],

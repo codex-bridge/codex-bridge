@@ -60,8 +60,8 @@ export interface AppServerMethodCapability extends AppServerMethodDefinition {
 }
 
 export const APP_SERVER_PROTOCOL_PROBE = {
-  codexCliVersion: "0.172.0",
-  probedAt: "2026-11-25",
+  codexCliVersion: "0.173.0",
+  probedAt: "2026-12-03",
   source: "Codex-generated TypeScript bindings, runtime method discovery, and targeted local probes"
 } as const;
 
