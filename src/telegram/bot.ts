@@ -14,7 +14,7 @@ import { dispatchTelegramInteraction } from "./interactions/router.js";
 import { acknowledgeTelegramCallback } from "./interactions/acknowledge.js";
 
 import { telegramSourceForContext } from "../shared/telegram-address.js";
-import { TelegramMessageTransport } from "./transport.js";
+import { createTelegramMessageTransport } from "./transport.js";
 import { formatTelegramHtml } from "./text.js";
 import { configureTelegramApi, type TelegramApiOptions } from "./api-policy.js";
 import { downloadTelegramMedia, telegramMediaStorage, telegramMediaKind, TelegramAttachmentError } from "./attachments.js";
@@ -62,8 +62,7 @@ function getCommandArgument(text: string): string {
 
 export function buildTelegramBot(config: AppConfig, service: BridgeTelegramBotPort, bot = new Bot(config.telegramBotToken), apiOptions?: TelegramApiOptions): Bot {
   configureTelegramApi(bot, 10_000, apiOptions);
-  const transport = new TelegramMessageTransport(bot, formatTelegramHtml, undefined,
-    service.captureActivityDeliveryContext?.bind(service));
+  const transport = createTelegramMessageTransport(bot, formatTelegramHtml, service);
   const acknowledge = (ctx: Context, text?: string): Promise<void> => acknowledgeTelegramCallback(
     // grammY types signals through its legacy polyfill; Node's native signal is runtime-compatible.
     signal => ctx.answerCallbackQuery(text ? { text } : undefined,

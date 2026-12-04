@@ -7,7 +7,7 @@ import { cleanupSlackAttachments } from "./slack/attachments.js";
 import { buildSlackBot } from "./slack/bot.js";
 import { BridgeStore } from "./store/index.js";
 import { buildTelegramBot } from "./telegram/bot.js";
-import { TelegramMessageTransport } from "./telegram/transport.js";
+import { createTelegramMessageTransport } from "./telegram/transport.js";
 import { startTelegramPolling, type TelegramPolling } from "./telegram/polling.js";
 import { WebServer } from "./web/server.js";
 import { cleanupWebAttachments } from "./web/attachments.js";
@@ -34,7 +34,7 @@ async function main(): Promise<void> {
   const service = new BridgeService(config, store, codexClient);
   const bot = config.telegramBotToken ? buildTelegramBot(config, service) : null;
   if (bot) {
-    service.registerMessageTransport(new TelegramMessageTransport(bot, (text) => service.formatTelegramHtml(text)));
+    service.registerMessageTransport(createTelegramMessageTransport(bot, (text) => service.formatTelegramHtml(text), service));
   }
   const slack = config.slackEnabled ? buildSlackBot(config, service, store.slackContinuations) : null;
   const web = config.web ? new WebServer({ ...config.web,

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { TelegramActivityCoalescer } from "../src/telegram/activity-coalescer.js";
 import { TelegramDeliveryBudget, setTelegramBudget } from "../src/telegram/delivery-budget.js";
-import { TelegramMessageTransport } from "../src/telegram/transport.js";
+import { createTelegramMessageTransport, TelegramMessageTransport } from "../src/telegram/transport.js";
 import { createActivityMessage, createMessage } from "../src/bridge/messages/factory.js";
 import { renderLegacyMessage } from "../src/bridge/messages/legacy-adapter.js";
 import { renderTelegramMessageSpec } from "../src/telegram/message-renderer.js";
@@ -303,6 +303,44 @@ test("Bridge capture resolves both session identifiers and invalidates an old ow
   store.requestSessionHandoff(session.id, "other", true);
   assert.equal(await direct!.canSend(), false);
   assert.equal(await bridge.captureActivityDeliveryContext("chat", session.id), null);
+});
+
+for (const initialWrites of [0, 12]) test(`production transport merges Bridge and native session IDs at ${initialWrites ? "busy" : "normal"} load`, async t => {
+  const { BridgeService } = await import("../src/bridge/service.js");
+  const { BridgeStore } = await import("../src/store/index.js");
+  const { testConfig } = await import("./bridge-test-config.js");
+  const store = new BridgeStore(":memory:");
+  const bridge = new BridgeService(testConfig(":memory:"), store, {} as never);
+  const source = "telegram:-1:10";
+  const session = await store.upsertDiscoveredSession({ telegramChatId: source, codexThreadId: "native-thread", pathKey: "/project" });
+  await store.setActiveSession(source, session.id); store.claimSession(session.id, source);
+  assert.notEqual(session.id, session.codexThreadId, "production uses two distinct identifiers");
+  let now = 100_000, nextId = 0;
+  const calls: Array<{ operation: string; text: string }> = [];
+  const bot = { api: {
+    sendRichMessage: async (_chat: string, text: { markdown: string }) => { calls.push({ operation: "send", text: text.markdown }); return { message_id: ++nextId }; },
+    editMessageText: async (_chat: string, _id: number, text: { markdown: string }) => { calls.push({ operation: "edit", text: text.markdown }); return true; }
+  } } as unknown as Bot;
+  const budget = new TelegramDeliveryBudget({ now: () => now, sleep: async () => {} });
+  for (let i = 0; i < initialWrites; i++) { budget.tryAcquire("-1"); now += 1_000; }
+  setTelegramBudget(bot, budget);
+  const transport = createTelegramMessageTransport(bot, text => text, bridge);
+  t.after(async () => { await transport.stop(); await bridge.shutdown(); store.close(); });
+  const hook = activity("Hook", "stop · Completed", session.id);
+  const first = await transport.sendMessageSpec(source, hook);
+  await transport.sendMessageSpec(source, activity("Rate limit", "weekly: 86% left", session.id));
+  const update = await transport.sendMessageSpec(source, createActivityMessage({ kind: "version-update",
+    session: { id: session.codexThreadId, directory: session.pathKey }, body: [{ type: "text", text: "0.173.0 → 0.174.0" }] }));
+  assert.equal(update!.deferred, true);
+  assert.equal(calls.length, 1, "a native Thread ID must not open a separate update card");
+  await transport.sendMessageSpec(source, createMessage({ kind: "actions", session: { id: session.id, directory: session.pathKey },
+    actions: [{ id: "go", label: "Go", callback: "go" }] }));
+  assert.deepEqual(calls.map(call => call.operation), ["send", "edit", "send"]);
+  assert.match(calls[1]!.text, /Worklog · \/project<br>Hook:<br>stop · Completed<br>Rate limit:<br>weekly: 86% left<br>Codex update available:<br>0\.173\.0 → 0\.174\.0/);
+  store.requestSessionHandoff(session.id, "other", true);
+  assert.equal(await transport.editMessageSpec(source, first!.message_id, hook), false);
+  assert.equal(await transport.sendMessageSpec(source, hook), null);
+  assert.equal(calls.length, 3, "canonical identity retains the ownership guard");
 });
 
 test("stop cancels an in-flight buffer flush before draining its source queue", async () => {

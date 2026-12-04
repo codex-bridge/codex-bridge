@@ -105,6 +105,11 @@ Codex version reminders use the same activity presentation: Slack renders contex
 text, and Telegram merges a reminder with consecutive subdued entries before
 Actions. Release checks, content, process-wide deduplication and delivery timing
 are unchanged; no version-specific aggregation rule is needed.
+Both production Telegram construction paths use `createTelegramMessageTransport`
+to bind Bridge's delivery-context resolver. It canonicalizes Bridge Session IDs
+and native Codex Thread IDs to the same session/lease key. Constructing a raw
+transport without that resolver groups by the supplied ID and cannot safely
+represent production identity or ownership behavior.
 
 Temporary presentation belongs to one Bridge process. Constructing its progress
 service discards only the previous `progress_phase_messages` bookkeeping, before

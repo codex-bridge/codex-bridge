@@ -12,8 +12,15 @@ import { TelegramApiScheduler, telegramSchedulerFor, telegramDeliveryContext, Te
 import { classifyMessageEditError } from "../bridge/messages/edit-result.js";
 import { telegramBudgetFor, telegramRefreshPolicy } from "./delivery-budget.js";
 import { TelegramActivityCoalescer } from "./activity-coalescer.js";
+import type { BridgeChatPort } from "../bridge/contracts.js";
 
 type TelegramSendOptions = { disable_notification?: boolean; message_thread_id?: number };
+
+/** Production transports must resolve native and Bridge IDs through the same lease. */
+export function createTelegramMessageTransport(bot: Bot, formatHtml: (text: string) => string,
+  service: Pick<BridgeChatPort, "captureActivityDeliveryContext">): TelegramMessageTransport {
+  return new TelegramMessageTransport(bot, formatHtml, undefined, service.captureActivityDeliveryContext?.bind(service));
+}
 
 export class TelegramMessageTransport implements BridgeMessageTransport {
   readonly name = "telegram";
