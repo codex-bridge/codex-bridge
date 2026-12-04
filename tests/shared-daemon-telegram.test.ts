@@ -83,6 +83,26 @@ function completed(threadId: string, turnId: string) {
   return { method: "turn/completed", params: { threadId, turn: { id: turnId, status: "completed" } } };
 }
 
+test("native question replies reach Telegram as readable user dialogue and deduplicate by item", unix, async t => {
+  const f = await fixture(t);
+  const session = await f.bind(topicA, "question-reply");
+  await f.service.bootstrap();
+  f.send({ method: "turn/started", params: { threadId: "question-reply", turn: { id: "turn", status: "inProgress" } } });
+  const wrapped = `<send_user_message_question_reply>\n${JSON.stringify([{ questionItemId: "private-routing-id",
+    question: "Reconnect?", answer: "Open authorization" }])}\n</send_user_message_question_reply>`;
+  const notification = message("question-reply", wrapped, "userMessage");
+  f.send(notification);
+  await until(() => f.sent("Answer: Open authorization").length === 1);
+  f.send(notification);
+  f.send(completed("question-reply", "turn"));
+  await until(() => !f.store.getActiveTurnRoute("question-reply"));
+  const visible = f.sent("Answer: Open authorization");
+  assert.equal(visible.length, 1);
+  assert.equal((visible[0]!.args[2] as { message_thread_id: number }).message_thread_id, 101);
+  assert.ok(f.calls.every(call => !JSON.stringify(call.args).includes("send_user_message_question_reply")));
+  assert.equal((await f.store.listRecentMessages(session.id, 5))[0]!.text, "Question: Reconnect?\nAnswer: Open authorization");
+});
+
 function message(threadId: string, text: string, type = "agentMessage") {
   return { method: "item/completed", params: { threadId, turnId: `turn-${threadId}`, item: { id: `${type}-${threadId}`, type,
     ...(type === "userMessage" ? { content: [{ type: "text", text }] } : { text }) } } };

@@ -451,6 +451,14 @@ verify manual approval interactions. Required-human checkpoints keep their capab
 restrictions, and App-only user verification is left to the App. An unmapped
 shared request is never automatically canceled or accepted just to clear it.
 
+Native user messages may contain a `send_user_message_question_reply` envelope.
+Live synchronization and both history readers use the same user-only decoder to
+display each question and answer, omitting internal question item IDs and JSON
+wrappers. Only complete envelopes with the known string fields are decoded;
+ordinary prose, quoted examples, malformed JSON and unknown shapes remain text.
+Attachment placeholders retain their existing policy. This presentation does not
+alter upstream submissions, resolve requests or execute the selected answer.
+
 A dropped shared connection does not establish task failure. Reconnection uses
 bounded backoff and re-subscribes only this client's desired threads. It reads up
 to three recent turns to reconcile accepted work and the current runtime, without

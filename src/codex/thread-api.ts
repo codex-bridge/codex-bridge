@@ -5,6 +5,7 @@ import {
   extractContextUsedTokens
 } from "./notification-events.js";
 import { asRecord, extractMessageText, firstString } from "./protocol-utils.js";
+import { extractUserMessageText } from "./user-message.js";
 import { normalizeFullThreadTurnsPage, type ThreadHistoryEntry, type ThreadHistoryTurn } from "./thread-history.js";
 import { logger } from "../logging/logger.js";
 import type { AppServerHistoryMessage, AppServerThreadStatus } from "./client.js";
@@ -301,7 +302,8 @@ function extractResumeMessages(value: unknown): TranscriptMessage[] {
         payload?.type === "assistant_message" ? "assistant" : undefined
       );
       const presented = role === "assistant" ? extractAssistantMessage({ ...item, ...payload }) : null;
-      const text = role === "assistant" ? presented?.text : extractMessageText(payload ?? item);
+      const text = role === "assistant" ? presented?.text : role === "user"
+        ? extractUserMessageText(payload ?? item) : extractMessageText(payload ?? item);
       if (!text || role === "developer") {
         return null;
       }
@@ -348,7 +350,7 @@ function extractThreadTurnsPage(value: unknown): {
         return [];
       }
       const presented = role === "assistant" ? extractAssistantMessage(item) : null;
-      const text = role === "assistant" ? presented?.text : extractMessageText(item);
+      const text = role === "assistant" ? presented?.text : extractUserMessageText(item);
       return text ? [{ role, text, turnId, itemId,
         ...assistantPresentation(presented ?? {}) }] : [];
     });

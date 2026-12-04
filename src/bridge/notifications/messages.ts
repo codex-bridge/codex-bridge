@@ -1,4 +1,5 @@
 import { asRecord, firstString } from "../../codex/protocol-utils.js";
+import { extractUserMessageText } from "../../codex/user-message.js";
 import { canDeliverSession } from "./delivery-target.js";
 import { assistantPresentation } from "../../shared/assistant-questions.js";
 import { createMessage } from "../messages/factory.js";
@@ -50,11 +51,8 @@ export class NotificationMessageService {
     if (this.nativeUserMessages.has(key)) return;
     const session = await this.deps.resolveNotificationSession(threadId);
     if (!session || !await canDeliverSession(this.deps.store, session)) return;
-    const text = item.content.map(value => {
-      const part = asRecord(value);
-      return part?.type === "text" ? firstString(part.text) ?? "" : "[Attachment]";
-    }).filter(Boolean).join("\n");
-    if (!text.trim()) return;
+    const text = extractUserMessageText(item, true);
+    if (!text?.trim()) return;
     const message = await this.deps.store.addMessage({ sessionId: session.id, role: "user", text, codexTurnId: turnId });
     await this.deps.appendWorkflowMessage(session, () => this.deps.sendTranscriptMessage(session,
       { ...message, sourceItemId: itemId }, threadId), { turnId });

@@ -1,7 +1,8 @@
 import { assistantPresentation, type AssistantQuestion } from "../shared/assistant-questions.js";
 import type { AppServerProgressEvent } from "./client.js";
 import { extractProgressEventFromItem } from "./extractors/progress.js";
-import { asRecord, extractMessageText, firstString } from "./protocol-utils.js";
+import { asRecord, firstString } from "./protocol-utils.js";
+import { extractUserMessageText } from "./user-message.js";
 import { extractAssistantMessage } from "./assistant-message.js";
 import type { AssistantDisplay } from "../shared/assistant-display.js";
 
@@ -116,7 +117,7 @@ export function normalizeFullThreadTurnsPage(
 
       if (item.type === "userMessage" || item.type === "agentMessage") {
         const presented = item.type === "agentMessage" ? extractAssistantMessage(item) : null;
-        const text = item.type === "agentMessage" ? presented?.text : extractMessageText(item);
+        const text = item.type === "agentMessage" ? presented?.text : extractUserMessageText(item);
         if (text) {
           entries.push({
             kind: "message",
