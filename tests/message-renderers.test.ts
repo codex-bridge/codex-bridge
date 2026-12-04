@@ -3,7 +3,7 @@ import test from "node:test";
 import type { WebClient } from "@slack/web-api";
 import { GrammyError, type Bot } from "grammy";
 
-import { createEditedMessage, createMessage } from "../src/bridge/messages/factory.js";
+import { createActivityMessage, createEditedMessage, createMessage } from "../src/bridge/messages/factory.js";
 import { actionRow, helpAction, refreshAction } from "../src/bridge/messages/actions.js";
 import { SlackMessageTransport } from "../src/slack/transport.js";
 import { renderSlackMessageSpec, renderSlackMessageSpecChunks } from "../src/slack/message-renderer.js";
@@ -55,8 +55,8 @@ test("chunking preserves muted metadata and keeps Actions controls on the last c
   }
 });
 
-test("Codex update has the same concise content on Slack and Telegram", () => {
-  const update = createMessage({
+test("Codex update uses subdued activity on Slack and Telegram with its directory and versions", () => {
+  const update = createActivityMessage({
     kind: "version-update",
     session: { id: "thread-1", directory: "/Users/example/workspace/projects/api-service" },
     body: [{ type: "text", text: "0.158.0 → 0.159.0" }]
@@ -64,11 +64,11 @@ test("Codex update has the same concise content on Slack and Telegram", () => {
   const slack = renderSlackMessageSpec("slack:T:C:1", update, null)[0];
   const telegram = renderTelegramMessageSpec(update);
 
-  assert.deepEqual(slack, {
-    type: "markdown",
-    text: "**Codex update available · \\.\\.\\.\\/projects\\/api\\-service**\n0\\.158\\.0 → 0\\.159\\.0"
-  });
-  assert.equal(telegram.html, "<b>Codex update available · .../projects/api-service</b>\n0.158.0 → 0.159.0");
+  assert.equal(slack?.type, "context");
+  assert.match(JSON.stringify(slack), /Codex update available · .*projects\/api-service/);
+  assert.match(JSON.stringify(slack), /0\.158\.0 → 0\.159\.0/);
+  assert.equal(telegram.markdown, "<footer>Codex update available · .../projects/api-service<br>0.158.0 → 0.159.0</footer>");
+  assert.equal(telegram.html, "Codex update available · .../projects/api-service\n0.158.0 → 0.159.0");
 });
 
 test("Slack renders an explicit message spec without inferring actions from text", async () => {

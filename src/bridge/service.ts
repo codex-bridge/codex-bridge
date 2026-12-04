@@ -69,7 +69,7 @@ import { RolloutReader } from "./sessions/rollout-reader.js";
 import { SessionPresentationService } from "./sessions/presentation.js";
 import { SessionProviderStateService } from "./sessions/provider-state.js";
 import { createSessionActionCallback } from "./sessions/action-callbacks.js";
-import { BridgeMessageFactory, createMessage } from "./messages/factory.js";
+import { BridgeMessageFactory, createActivityMessage, createMessage } from "./messages/factory.js";
 import { renderLegacyMessage } from "./messages/legacy-adapter.js";
 import { GoShortcutService } from "./interactions/go-shortcut.js";
 import { RuntimePromptFactory } from "./messages/runtime-prompts.js";
@@ -415,7 +415,7 @@ export class BridgeService {
       readLatestVersion: () => readLatestCodexVersion(),
       deliver: (session, sourceId, update, canSend) => this.messageOperations.sendMessageSpec(
         sourceId,
-        createMessage({
+        createActivityMessage({
           kind: "version-update",
           session: { id: session.codexThreadId, directory: this.getSessionDirectory(session) },
           body: [{ type: "text", text: `${update.baseline} → ${update.latest}` }]

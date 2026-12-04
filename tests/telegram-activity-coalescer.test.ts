@@ -10,6 +10,8 @@ import type { BridgeMessageOptions } from "../src/bridge/transport.js";
 import type { MessageSpec } from "../src/bridge/messages/types.js";
 import type { Bot } from "grammy";
 import { logger } from "../src/logging/logger.js";
+import { VersionUpdateNotifier } from "../src/bridge/notifications/version-update.js";
+import type { SessionRecord } from "../src/shared/types.js";
 
 logger.configureOutput({ console: "none", file: false });
 const activity = (label: string, text = label, id = "session") => createActivityMessage({
@@ -95,6 +97,30 @@ test("updates target their own logical entry without adding or summing different
   const text = renderLegacyMessage(f.writes[1]!.spec);
   assert.match(text, /Run ×4 · Succeeded ×4/); assert.match(text, /Compact completed:\nElapsed 42s/);
   assert.doesNotMatch(text, /Run ×2|Run ×6|Run ×7/);
+});
+
+for (const busy of [false, true]) test(`version reminders join preceding activity before Actions at ${busy ? "busy" : "normal"} load`, async t => {
+  const f = fixture(t, busy);
+  const session = { id: "session", codexThreadId: "session", telegramChatId: "telegram:-1:10", pathKey: "/project" } as SessionRecord;
+  const notifier = new VersionUpdateNotifier({
+    readInstalledVersion: async () => "0.173.0", readLatestVersion: async () => "0.174.0",
+    deliver: async (_session, source, update, canSend) => (await f.send(createActivityMessage({
+      kind: "version-update", session: { id: session.id, directory: session.pathKey },
+      body: [{ type: "text", text: `${update.baseline} → ${update.latest}` }]
+    }), source, { canSend, disable_notification: true })) !== null
+  });
+  t.after(() => notifier.stop());
+  await notifier.checkNow();
+  await f.send(activity("Run", "Run ×2 · Succeeded ×2"));
+  assert.equal(await notifier.deliverBeforeActions(session, session.telegramChatId, async () => true), true);
+  assert.equal(f.writes.length, 1, "the version reminder does not send a separate card");
+  await f.send(createMessage({ kind: "actions", session: { id: session.id, directory: session.pathKey },
+    actions: [{ id: "go", label: "Go", callback: "go" }] }));
+  assert.deepEqual(f.writes.map(write => [write.id, write.edit]), [["1", false], ["1", true], ["2", false]]);
+  assert.equal(renderLegacyMessage(f.writes[1]!.spec), "Worklog · /project\nRun:\nRun ×2 · Succeeded ×2\nCodex update available:\n0.173.0 → 0.174.0");
+  assert.equal(f.writes[2]!.spec.kind, "actions");
+  assert.equal(await notifier.deliverBeforeActions(session, session.telegramChatId, async () => true), false);
+  assert.equal(f.writes.length, 3, "the release remains process-wide once-only after buffered acceptance");
 });
 
 for (const delay of [0, 60_000]) test(`restart freezes both physical and logical activity IDs at delay ${delay}`, async t => {

@@ -101,6 +101,10 @@ immediately. Pressure controls only when buffered entries are flushed; without
 pressure, the existing next-tick flush updates the same card. Replies, interactive
 specs, source/session/lease changes and the existing entry limit close the group.
 The write budget, size limits and chronological boundaries are unchanged.
+Codex version reminders use the same activity presentation: Slack renders context
+text, and Telegram merges a reminder with consecutive subdued entries before
+Actions. Release checks, content, process-wide deduplication and delivery timing
+are unchanged; no version-specific aggregation rule is needed.
 
 Temporary presentation belongs to one Bridge process. Constructing its progress
 service discards only the previous `progress_phase_messages` bookkeeping, before
