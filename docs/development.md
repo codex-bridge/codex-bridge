@@ -468,6 +468,13 @@ ordinary prose, quoted examples, malformed JSON and unknown shapes remain text.
 Attachment placeholders retain their existing policy. This presentation does not
 alter upstream submissions, resolve requests or execute the selected answer.
 
+User and assistant transcript bodies both use the existing Markdown renderers in
+live delivery and history replay; system transcript text remains literal. App
+file notices already use Markdown headings for mentioned files and the request,
+so their text, paths and instructions are retained without phrase-based cleanup.
+External media keep the existing live attachment placeholders and text-only
+history policy. Rendering a file notice does not download or resend its files.
+
 A dropped shared connection does not establish task failure. Reconnection uses
 bounded backoff and re-subscribes only this client's desired threads. It reads up
 to three recent turns to reconcile accepted work and the current runtime, without

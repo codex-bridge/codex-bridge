@@ -416,7 +416,7 @@ test("transcript message specs preserve role and session marker semantics", () =
   });
 
   assert.equal(user.title, "User · .../src/project");
-  assert.equal(user.body[0]?.type, "text");
+  assert.equal(user.body[0]?.type, "markdown");
   assert.equal(assistant.title, "Codex · .../src/project");
   assert.equal(assistant.body[0]?.type, "markdown");
 });
