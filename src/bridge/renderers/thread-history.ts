@@ -6,6 +6,7 @@ import { renderLegacyMessage } from "../messages/legacy-adapter.js";
 import type { MessageSpec } from "../messages/types.js";
 import { protectPresentedAssistantText, type AssistantDisplay, type PresentedAssistantMessage } from "../../shared/assistant-display.js";
 import { assistantPresentation, type AssistantQuestion } from "../../shared/assistant-questions.js";
+import { createUserMessageBody } from "../../shared/user-file-notice.js";
 
 export type ThreadHistoryReplayBlock = {
   entry: ThreadHistoryEntry | null;
@@ -115,7 +116,8 @@ export function createTranscriptMessageSpec(input: {
   return createMessage({
     kind: input.role === "user" ? "user" : input.role === "assistant" ? "codex" : "system",
     session: { id: null, directory: input.directory },
-    body: [{ type: input.role === "system" ? "text" : "markdown", text: presented.text.trim() }],
+    body: input.role === "user" ? createUserMessageBody(presented.text)
+      : [{ type: input.role === "system" ? "text" : "markdown", text: presented.text.trim() }],
     ...(presented.assistantDisplay ? { assistantDisplay: presented.assistantDisplay } : {}),
     ...(metadata.delivery ? { assistantDelivery: metadata.delivery } : {}),
     ...(metadata.questions ? { questions: metadata.questions } : {}),

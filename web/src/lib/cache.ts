@@ -43,7 +43,10 @@ function sanitize(item: unknown): TimelineItem | null {
     if (length > 24000) return null;
   }
   if (!body.length) return null;
-  return { id: value.id, origin: "cache", message: { kind: message.kind, title: message.title.slice(0, 300), body, actions: [],
+  return { id: value.id, origin: "cache",
+    ...(message.kind === "user" && typeof value.userHistoryText === "string" && value.userHistoryText.length <= 12000
+      ? { userHistoryText: value.userHistoryText } : {}),
+    message: { kind: message.kind, title: message.title.slice(0, 300), body, actions: [],
     ...(presented?.assistantDisplay ? { assistantDisplay: presented.assistantDisplay } : {}),
     ...(metadata.delivery ? { assistantDelivery: metadata.delivery } : {}),
     ...(metadata.questions ? { questions: metadata.questions } : {}),

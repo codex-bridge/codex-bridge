@@ -1,8 +1,9 @@
 import type { History, MessageEvent, MessageSpec } from "./protocol";
 import { protectPresentedAssistantText } from "../../../src/shared/assistant-display";
 import { assistantPresentation } from "../../../src/shared/assistant-questions";
+import { createUserMessageBody } from "../../../src/shared/user-file-notice";
 export type TimelineItem = { id: string; message: MessageSpec; origin: "history" | "live" | "local" | "cache";
-  deliveryStatus?: "sending" | "accepted" | "unknown" | "refused"; openDecision?: boolean };
+  deliveryStatus?: "sending" | "accepted" | "unknown" | "refused"; openDecision?: boolean; userHistoryText?: string };
 export function hasOpenDecision(item: TimelineItem): boolean {
   return item.openDecision !== false && !!item.message.decision && ["pending", "awaitingInput"].includes(item.message.decision.state);
 }
@@ -12,6 +13,9 @@ export function dialogueText(message: MessageSpec): string {
   return message.body.filter((part) => part.type === "text" || part.type === "markdown").map((part) => part.text).join("\n");
 }
 export function isDialogue(message: MessageSpec): boolean { return message.kind === "user" || message.kind === "codex"; }
+function historyBody(message: History["messages"][number]): MessageSpec["body"] {
+  return message.role === "user" ? createUserMessageBody(message.text) : [{ type: "markdown", text: message.text }];
+}
 function protectMessage(message: MessageSpec, previous?: MessageSpec): MessageSpec {
   const presented = protectPresentedAssistantText("", message.assistantDisplay, previous?.assistantDisplay);
   if (!presented.assistantDisplay && !message.questions && !message.assistantDelivery) return message;
@@ -49,8 +53,8 @@ export function restoreHistory(items: TimelineItem[], history: History): Timelin
   const byId = new Map(messages.flatMap((message) => message.sourceItemId ? [[message.sourceItemId, message] as const] : []));
   items = items.flatMap((item) => {
     const authoritative = item.message.sourceItemId ? byId.get(item.message.sourceItemId) : undefined;
-    if (authoritative) return [{ ...item, message: protectMessage({ ...item.message,
-      body: [{ type: "markdown", text: authoritative.text }], actions: [],
+    if (authoritative) return [{ ...item, ...(authoritative.role === "user" ? { userHistoryText: authoritative.text } : {}), message: protectMessage({ ...item.message,
+      body: historyBody(authoritative), actions: [],
       questions: authoritative.questions, assistantDelivery: authoritative.delivery,
       assistantDisplay: authoritative.assistantDisplay }) }];
     return [{ ...item, message: protectMessage(item.message) }];
@@ -63,7 +67,7 @@ export function restoreHistory(items: TimelineItem[], history: History): Timelin
         if (dialogues.slice(known, known + size).every((item, index) =>
             (messages[start + index]?.sourceItemId && item.message.sourceItemId
               ? messages[start + index]?.sourceItemId === item.message.sourceItemId
-              : messages[start + index]?.text === dialogueText(item.message)) &&
+              : messages[start + index]?.text === (item.userHistoryText ?? dialogueText(item.message))) &&
             messages[start + index]?.role === (item.message.kind === "user" ? "user" : "assistant"))) {
           match = { known, history: start, size }; break outer;
         }
@@ -75,8 +79,8 @@ export function restoreHistory(items: TimelineItem[], history: History): Timelin
     let id = `history-${index}`;
     while (ids.has(id)) id += "-new";
     ids.add(id);
-    return { id, origin: "history", message: { kind: message.role === "user" ? "user" : "codex",
-      title: message.role === "user" ? "You" : "Codex", body: [{ type: "markdown", text: message.text }], actions: [],
+    return { id, origin: "history", ...(message.role === "user" ? { userHistoryText: message.text } : {}), message: { kind: message.role === "user" ? "user" : "codex",
+      title: message.role === "user" ? "You" : "Codex", body: historyBody(message), actions: [],
       ...(message.assistantDisplay ? { assistantDisplay: message.assistantDisplay } : {}),
       ...(message.questions ? { questions: message.questions } : {}),
       ...(message.delivery ? { assistantDelivery: message.delivery } : {}),

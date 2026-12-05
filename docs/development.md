@@ -468,12 +468,20 @@ ordinary prose, quoted examples, malformed JSON and unknown shapes remain text.
 Attachment placeholders retain their existing policy. This presentation does not
 alter upstream submissions, resolve requests or execute the selected answer.
 
-User and assistant transcript bodies both use the existing Markdown renderers in
-live delivery and history replay; system transcript text remains literal. App
-file notices already use Markdown headings for mentioned files and the request,
-so their text, paths and instructions are retained without phrase-based cleanup.
-External media keep the existing live attachment placeholders and text-only
-history policy. Rendering a file notice does not download or resend its files.
+User and assistant transcript bodies use the existing Markdown renderers in live
+delivery and history replay; system transcript text remains literal. A shared
+presentation decoder recognizes the complete known App file envelope and shows
+only its request plus an in-card muted attachment footer. Images are counted;
+ordinary file names stay literal. Local paths, generated headings and internal
+instructions stay in stored text, outside the displayed body. Unknown layouts,
+quoted examples and ordinary Markdown keep their text. Web history uses the same
+decoder. Typed native attachments already described by that envelope do not add
+duplicate placeholders; unrelated or unknown attachment parts retain them. User
+request text is never searched for placeholders to remove. Rendering a file
+notice does not read, download or resend its files. Web history/cache retains a
+bounded original user-text identity for legacy messages without native item IDs;
+two different uploads with the same visible request/count are not deduplicated.
+The optional cache field is backward compatible; SQLite needs no migration.
 
 A dropped shared connection does not establish task failure. Reconnection uses
 bounded backoff and re-subscribes only this client's desired threads. It reads up

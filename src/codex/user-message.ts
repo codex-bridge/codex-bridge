@@ -1,4 +1,5 @@
 import { asRecord, extractMessageText, firstString } from "./protocol-utils.js";
+import { parseAppFileNotice } from "../shared/user-file-notice.js";
 
 /** Decode only the complete, known native question-reply envelope for display.
  * Ordinary prose, quoted examples and unknown payloads keep their original text.
@@ -27,9 +28,21 @@ function presentUserText(text: string): string {
 export function extractUserMessageText(value: unknown, includeAttachments = false): string | null {
   const item = asRecord(value);
   if (Array.isArray(item?.content) && !firstString(item.text, item.content, item.message)) {
+    const described = item.content.flatMap(value => {
+      const part = asRecord(value);
+      return part?.type === "text" && typeof part.text === "string" ? parseAppFileNotice(part.text)?.files ?? [] : [];
+    });
     const parts = item.content.map(value => {
       const part = asRecord(value);
-      if (includeAttachments && part?.type !== "text") return "[Attachment]";
+      if (includeAttachments && part?.type !== "text") {
+        const index = described.findIndex(file =>
+          (part?.type === "image" && file.image) ||
+          (part?.type === "localImage" && file.image && part.path === file.path) ||
+          (part?.type === "mention" && part.path === file.path));
+        if (index < 0) return "[Attachment]";
+        described.splice(index, 1); // This typed attachment is already represented by the envelope.
+        return "";
+      }
       const text = includeAttachments ? firstString(part?.text) : extractMessageText({ content: [value] });
       return text ? presentUserText(text) : "";
     }).filter(Boolean);
