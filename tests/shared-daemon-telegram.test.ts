@@ -40,6 +40,7 @@ async function fixture(t: TestContext) {
     if (request.id === undefined) return;
     requests.push(request);
     const threadId = String(request.params?.threadId);
+    const activity = activities.get(threadId) ?? (turns.get(threadId)?.[0]?.status === "inProgress" ? "active" : "idle");
     let result: unknown = {};
     switch (request.method) {
       case "initialize": result = { userAgent: "codex_bridge/0.173.0", codexHome: getCodexHomePath() }; break;
@@ -47,10 +48,10 @@ async function fixture(t: TestContext) {
         resumes.push(threadId);
         beforeResume?.(p, threadId);
         assert.deepEqual(request.params?.initialTurnsPage, { limit: 3, sortDirection: "desc", itemsView: "full" });
-        result = { thread: { id: threadId, cwd: `/work/${threadId}`, status: { type: "active" } }, initialTurnsPage: { data: turns.get(threadId) ?? [] } };
+        result = { thread: { id: threadId, cwd: `/work/${threadId}`, status: { type: activity === "notLoaded" ? "idle" : activity } }, initialTurnsPage: { data: turns.get(threadId) ?? [] } };
         break;
       case "thread/read": result = { thread: { id: threadId, cwd: `/work/${threadId}`,
-        status: { type: activities.get(threadId) ?? (turns.get(threadId)?.[0]?.status === "inProgress" ? "active" : "idle") } } }; break;
+        status: { type: activity } } }; break;
       case "thread/turns/list": result = { data: turns.get(threadId) ?? [], nextCursor: null }; break;
       case "thread/queue/list": result = { data: [] }; break;
     }
@@ -70,8 +71,8 @@ async function fixture(t: TestContext) {
   setTelegramBudget(bot, unlimitedTelegramBudget());
   service.registerMessageTransport(new TelegramMessageTransport(bot, text => text));
   t.after(async () => { await client.close(); await service.shutdown(); store.close(); });
-  async function bind(source: string, threadId: string) {
-    const session = await store.upsertDiscoveredSession({ telegramChatId: source, codexThreadId: threadId, pathKey: `/work/${threadId}`, currentCwd: `/work/${threadId}` });
+  async function bind(source: string, threadId: string, latestActivityAt = Date.now()) {
+    const session = await store.upsertDiscoveredSession({ telegramChatId: source, codexThreadId: threadId, pathKey: `/work/${threadId}`, currentCwd: `/work/${threadId}`, latestActivityAt });
     await store.setActiveSession(source, session.id);
     store.claimSession(session.id, source);
     return session;
@@ -178,8 +179,8 @@ test("shared bootstrap restores private chat and independent Telegram topics, ex
 
 test("shared bootstrap and ordinary selection keep idle sessions unloaded while retaining history and binding", unix, async t => {
   const f = await fixture(t);
-  const session = await f.bind(topicA, "idle-history");
-  await f.bind(topicB, "other-idle");
+  const session = await f.bind(topicA, "idle-history", Date.now() - 25 * 60 * 60 * 1_000);
+  await f.bind(topicB, "other-idle", Date.now() - 25 * 60 * 60 * 1_000);
   f.activities.set("idle-history", "notLoaded");
   f.turns.set("idle-history", [{ id: "past", status: "completed", items: [
     { id: "u", type: "userMessage", content: [{ type: "text", text: "Previous input" }] },
@@ -200,7 +201,7 @@ test("shared bootstrap and ordinary selection keep idle sessions unloaded while 
   assert.deepEqual(f.resumes, [], "an external-lock marker requires explicit recovery, not a selection probe");
 });
 
-test("worker restart does not reload an old running turn or leave local Working locked", unix, async t => {
+test("worker restart retires the old task before restoring its recent idle subscription", unix, async t => {
   const f = await fixture(t);
   const session = await f.bind(topicA, "worker-restarted");
   f.turns.set(session.codexThreadId, [{ id: "old-running", status: "inProgress", items: [] }]);
@@ -211,15 +212,80 @@ test("worker restart does not reload an old running turn or leave local Working 
   // Persisted history can still say inProgress after the actual worker has gone.
   f.disconnect();
   await until(() => !f.store.getActiveTurnRoute(session.codexThreadId));
-  assert.equal(f.resumes.length, count);
+  await until(() => f.resumes.length === count + 1);
   assert.equal(f.store.getSessionLease(session.id)?.ownerTurnId, null);
   assert.equal(f.sent("Step failed").length, 0);
   assert.equal(f.sent("Working · Done").length, 0);
 });
 
+test("bootstrap restores the inclusive 24-hour usage window and running work without replaying old dialogue", unix, async t => {
+  const f = await fixture(t);
+  const now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const day = 24 * 60 * 60 * 1_000;
+  await f.bind("901", "recent", now - day + 1);
+  await f.bind("902", "boundary", now - day);
+  await f.bind("903", "expired", now - day - 1);
+  await f.bind("904", "running-old", now - 2 * day);
+  const archived = await f.bind("905", "archived-recent");
+  await f.store.markSessionCodexArchived(archived.id);
+  await f.bind("906", "inactive-recent");
+  await f.store.clearActiveSession("906");
+  await f.store.upsertDiscoveredSession({ telegramChatId: "907", codexThreadId: "unbound-recent", pathKey: "/work/unbound" });
+  for (const thread of ["recent", "boundary", "expired"]) {
+    f.turns.set(thread, [{ id: `past-${thread}`, status: "completed", items: [
+      { id: `old-${thread}`, type: "agentMessage", text: "Do not replay old conversation" }
+    ] }]);
+  }
+  f.turns.set("running-old", [{ id: "current", status: "inProgress", items: [] }]);
+  await f.service.bootstrap();
+  assert.deepEqual(f.resumes.sort(), ["boundary", "recent", "running-old"]);
+  assert.equal(f.sent("Do not replay").length, 0);
+  assert.equal(f.store.getActiveTurnRoute("recent"), null);
+  assert.equal(f.store.getActiveTurnRoute("boundary"), null);
+  await until(() => f.store.getActiveTurnRoute("running-old")?.turnId === "current");
+});
+
+test("saved dialogue renews recovery eligibility; expiry is checked again only after disconnect", unix, async t => {
+  const f = await fixture(t);
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const day = 24 * 60 * 60 * 1_000;
+  const session = await f.bind(topicA, "renewed", now - day - 1);
+  await f.service.bootstrap();
+  assert.deepEqual(f.resumes, []);
+  await f.store.addMessage({ sessionId: session.id, role: "assistant", text: "Already stored reply" });
+  assert.equal((await f.store.getSessionById(session.id))?.latestActivityAt, now);
+  f.disconnect();
+  await until(() => !f.service.isRuntimeConnected());
+  await f.client.restoreSharedThreads([]);
+  assert.deepEqual(f.resumes, ["renewed"]);
+  now += day + 1;
+  await f.client.connect();
+  assert.deepEqual(f.resumes, ["renewed"], "an existing connection has no expiry timer");
+  f.disconnect();
+  await until(() => !f.service.isRuntimeConnected());
+  await f.client.restoreSharedThreads([]);
+  assert.deepEqual(f.resumes, ["renewed"], "expired idle work is not reloaded on another connection");
+  assert.equal(f.sent("Already stored reply").length, 0);
+});
+
+test("an archived subscription is removed from recovery candidates even if its runtime was active", unix, async t => {
+  const f = await fixture(t);
+  const session = await f.bind(topicA, "archived-after-join");
+  f.turns.set(session.codexThreadId, [{ id: "old-active", status: "inProgress", items: [] }]);
+  await f.service.bootstrap();
+  assert.deepEqual(f.resumes, [session.codexThreadId]);
+  await f.store.markSessionCodexArchived(session.id);
+  f.disconnect();
+  await until(() => !f.service.isRuntimeConnected());
+  await f.client.restoreSharedThreads([]);
+  assert.deepEqual(f.resumes, [session.codexThreadId]);
+});
+
 test("a saved owner turn without a route is not proof of runtime activity", unix, async t => {
   const f = await fixture(t);
-  const session = await f.bind(topicA, "stale-owner");
+  const session = await f.bind(topicA, "stale-owner", Date.now() - 25 * 60 * 60 * 1_000);
   assert.equal(f.store.setSessionOwnerTurn(session.id, topicA, "old"), true);
   f.activities.set(session.codexThreadId, "notLoaded");
   await f.service.bootstrap();
@@ -229,7 +295,7 @@ test("a saved owner turn without a route is not proof of runtime activity", unix
   assert.equal(f.store.getActiveTurnRoute(session.codexThreadId), null);
 });
 
-test("an idle subscription is not reactivated after reconnect; explicit acquisition can join it again", unix, async t => {
+test("a recent idle subscription resumes after reconnect without replaying a stale running snapshot", unix, async t => {
   const f = await fixture(t);
   const session = await f.bind(topicA, "idle-after-turn");
   f.turns.set(session.codexThreadId, [{ id: "done", status: "inProgress", items: [] }]);
@@ -244,8 +310,8 @@ test("an idle subscription is not reactivated after reconnect; explicit acquisit
   await f.client.connect();
   await f.client.readThreadStatus(session.codexThreadId, undefined, { readOnly: true });
   assert.equal(f.resumes.length, count);
-  await f.client.resumeThread(session.codexThreadId);
-  assert.equal(f.resumes.length, count + 1);
+  await until(() => f.resumes.length === count + 1);
+  assert.equal(f.store.getActiveTurnRoute(session.codexThreadId), null);
 });
 
 test("shared bootstrap settles the saved turn's actual completion before joining a newer CLI turn", unix, async t => {
@@ -274,8 +340,8 @@ test("shared bootstrap retains accepted work after navigation and closes an offl
   f.turns.set("accepted", [{ id: "offline", status: "completed", items: [] }]);
   await f.service.bootstrap();
   await until(() => f.store.getProgressPhaseMessage(phase.id)?.state === "phase_complete");
-  assert.ok(!f.resumes.includes("accepted"));
-  assert.deepEqual(f.resumes, [], "completed work and the idle selection are read without activation");
+  assert.ok(f.resumes.includes("accepted"), "recently used idle work retains observation after its real result is reconciled");
+  assert.ok(f.resumes.includes("selected"));
   assert.equal(f.store.getActiveTurnRoute("accepted"), null);
   assert.equal(f.store.getSelectedSessionId("321"), (await f.store.getSessionByThreadId("selected"))?.id);
   assert.equal(f.calls.some(call => JSON.stringify(call.args).includes("Interrupted")), false);

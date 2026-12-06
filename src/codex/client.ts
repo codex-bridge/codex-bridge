@@ -354,11 +354,17 @@ export { extractRateLimitsStatus } from "./rate-limit-extractors.js";
 
 
 
+type SharedRecoveryPolicy = {
+  listCandidates: () => Promise<Array<{ threadId: string; turnId?: string }>>;
+  canRestoreIdle: (threadId: string) => boolean | Promise<boolean>;
+};
+
 export class CodexAppServerClient {
   private readonly connection: AppServerConnection;
   private readonly sharedSessions: SharedSessions | null;
   private connectPending: Promise<void> | null = null;
   private sharedRecoveryPending: Promise<void> | null = null;
+  private sharedRecoveryPolicy: SharedRecoveryPolicy | null = null;
   private reconnectTimer: NodeJS.Timeout | null = null;
   private closing = false;
   private closeGeneration = 0;
@@ -386,7 +392,8 @@ export class CodexAppServerClient {
       request: (method, params, options) => this.connection.request(method, params, options ?? { timeoutMs: 8_000 }),
       notification: event => this.handleNotification(event),
       serverRequest: request => this.handleServerRequest(request),
-      rememberSettings: (id, result) => this.rememberThreadSettings(id, result)
+      rememberSettings: (id, result) => this.rememberThreadSettings(id, result),
+      canRestoreIdle: id => this.sharedRecoveryPolicy?.canRestoreIdle(id) ?? false
     }) : null;
     this.connection = new AppServerConnection({
       args: config.codexAppServerArgs,
@@ -589,6 +596,10 @@ export class CodexAppServerClient {
 
   isSharedDaemon(): boolean { return this.config?.codexTransport === "shared-daemon"; }
 
+  setSharedRecoveryPolicy(policy: SharedRecoveryPolicy): void {
+    this.sharedRecoveryPolicy = policy;
+  }
+
   async connect(): Promise<void> {
     if (this.connectPending) return this.connectPending;
     this.closing = false;
@@ -623,11 +634,17 @@ export class CodexAppServerClient {
 
   private async recoverSharedThreads(): Promise<void> {
     if (this.sharedRecoveryPending) return this.sharedRecoveryPending;
-    if (!this.sharedSessions || !this.sharedSessions.hasMissingSubscriptions()) return;
+    if (!this.sharedSessions) return;
     const generation = this.connection.getGeneration();
     const recovery = async () => {
-      this.sharedSessions!.begin();
       try {
+        const candidates = await this.sharedRecoveryPolicy?.listCandidates();
+        if (!this.connection.isInitialized() || generation !== this.connection.getGeneration() || this.closing) {
+          throw new Error("Codex connection was lost during subscription recovery.");
+        }
+        if (candidates) this.sharedSessions!.expect(candidates, true);
+        if (!this.sharedSessions!.hasMissingSubscriptions()) return;
+        this.sharedSessions!.begin();
         const failures = await this.sharedSessions!.restore();
         if (!this.connection.isInitialized() || generation !== this.connection.getGeneration() || this.closing) {
           throw new Error("Codex connection was lost during subscription recovery.");

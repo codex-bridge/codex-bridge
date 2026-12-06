@@ -238,6 +238,14 @@ export class BridgeService {
     private readonly codexClient: CodexAppServerClient
   ) {
     const state = this.bridgeRuntimeState;
+    codexClient.setSharedRecoveryPolicy?.({
+      listCandidates: () => this.getSharedRecoveryCandidates(),
+      canRestoreIdle: async threadId => {
+        const session = await store.getSessionByThreadId(threadId);
+        return Boolean(session && session.codexArchivedAt === null && hasObservableSessionBinding(store, session)
+          && session.latestActivityAt >= Date.now() - 24 * 60 * 60 * 1_000);
+      }
+    });
     this.notificationDeliveryTargets = new NotificationDeliveryTargets(store, (threadId) => this.notificationSessionRouter.resolve(threadId), session => {
       if (!codexClient.isSharedDaemon?.()) return true;
       return hasObservableSessionBinding(store, session);
@@ -1583,21 +1591,7 @@ export class BridgeService {
   private async reconcileRecoveredTurnState(): Promise<void> {
     await this.notificationAuxiliaryService.reconcileClosedRequests();
     if (this.codexClient.isSharedDaemon?.()) {
-      // These bindings are read-only candidates, not instructions to load a runtime.
-      // The shared client resumes only currently running threads and settles old routes.
-      const threads: Array<{ threadId: string; turnId?: string }> = [];
-      const phases = new Map(this.store.listActiveProgressPhaseMessages().map(phase => [phase.codexThreadId, phase]));
-      for (const session of await this.store.listSessionsForPolling()) {
-        const lease = this.store.getSessionLease(session.id);
-        const binding = lease?.ownerBindingId ? this.store.getSessionBindingById(lease.ownerBindingId) : null;
-        if (!binding || !hasObservableSessionBinding(this.store, session)) continue;
-        const route = this.store.getActiveTurnRoute(session.codexThreadId);
-        const phase = phases.get(session.codexThreadId);
-        const turnId = route?.turnId ?? phase?.turnId ?? lease?.ownerTurnId;
-        this.notificationSessionRouter.remember(session);
-        threads.push({ threadId: session.codexThreadId, ...(turnId && turnId !== "unknown" ? { turnId } : {}) });
-      }
-      await this.codexClient.restoreSharedThreads(threads);
+      await this.codexClient.restoreSharedThreads([]);
       return;
     }
     if (!this.canReadThreadStatus()) return;
@@ -1685,6 +1679,21 @@ export class BridgeService {
         });
       }
     }
+  }
+
+  private async getSharedRecoveryCandidates(): Promise<Array<{ threadId: string; turnId?: string }>> {
+    const threads: Array<{ threadId: string; turnId?: string }> = [];
+    const phases = new Map(this.store.listActiveProgressPhaseMessages().map(phase => [phase.codexThreadId, phase]));
+    for (const session of await this.store.listSessionsForPolling()) {
+      if (!hasObservableSessionBinding(this.store, session)) continue;
+      const lease = this.store.getSessionLease(session.id);
+      const route = this.store.getActiveTurnRoute(session.codexThreadId);
+      const phase = phases.get(session.codexThreadId);
+      const turnId = route?.turnId ?? phase?.turnId ?? lease?.ownerTurnId;
+      this.notificationSessionRouter.remember(session);
+      threads.push({ threadId: session.codexThreadId, ...(turnId && turnId !== "unknown" ? { turnId } : {}) });
+    }
+    return threads;
   }
 
   // COMPATIBILITY(TEST): integration tests exercise the final automatic compact recovery step here.

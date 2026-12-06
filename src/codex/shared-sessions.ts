@@ -9,6 +9,7 @@ type Dependencies = {
   notification: (event: JsonRpcNotification) => void;
   serverRequest: (request: AppServerServerRequest) => void;
   rememberSettings: (threadId: string, result: unknown) => void;
+  canRestoreIdle?: (threadId: string) => boolean | Promise<boolean>;
 };
 
 /** Connection-local subscriptions and snapshot/event merging, independent of chat platforms. */
@@ -26,7 +27,16 @@ export class SharedSessions {
 
   constructor(private readonly deps: Dependencies) {}
 
-  expect(threads: Array<{ threadId: string; turnId?: string }>): void {
+  expect(threads: Array<{ threadId: string; turnId?: string }>, replace = false): void {
+    if (replace) {
+      const current = new Set(threads.map(thread => thread.threadId));
+      for (const id of this.desired) {
+        if (current.has(id) || this.subscribed.has(id)) continue;
+        this.desired.delete(id);
+        this.expectedTurns.delete(id);
+        this.restoreErrors.delete(id);
+      }
+    }
     for (const thread of threads) {
       this.desired.add(thread.threadId);
       if (thread.turnId) this.expectedTurns.set(thread.threadId, thread.turnId);
@@ -49,8 +59,7 @@ export class SharedSessions {
   disconnected(): void {
     this.generation++;
     this.subscribed.clear(); this.buffered = null; this.bufferBytes = 0;
-    // An idle subscription is not a reason to activate a runtime after reconnect.
-    for (const id of this.desired) if (!this.expectedTurns.has(id)) this.desired.delete(id);
+    // Eligibility is rechecked against Bridge state during recovery, not cached here.
   }
   stop(): void { this.disconnected(); this.desired.clear(); this.expectedTurns.clear(); }
 
@@ -115,9 +124,14 @@ export class SharedSessions {
             else this.deps.notification({ method: "bridge/shared/observationEnded", params: { threadId: id, turnId: expected } });
           }
           this.expectedTurns.delete(id);
-          this.desired.delete(id);
-          this.restoreErrors.delete(id);
-          continue;
+          const restoreIdle = await this.deps.canRestoreIdle?.(id) ?? false;
+          if (generation !== this.generation) break;
+          if (!this.desired.has(id) || this.subscribed.has(id)) continue;
+          if (!restoreIdle) {
+            this.desired.delete(id);
+            this.restoreErrors.delete(id);
+            continue;
+          }
         }
         const value = await this.deps.request("thread/resume", {
           threadId: id, excludeTurns: true,
@@ -132,7 +146,7 @@ export class SharedSessions {
         this.subscribed.add(id);
         this.restoreErrors.delete(id);
         this.deps.rememberSettings(id, value);
-        this.restoreRuntimeSnapshot(id, value);
+        this.restoreRuntimeSnapshot(id, value, extractThreadStatus(value, id).activity === "running");
       } catch (error) {
         if (generation !== this.generation) break;
         if (!this.desired.has(id)) continue;
@@ -165,7 +179,7 @@ export class SharedSessions {
     this.buffered.push(event);
   }
 
-  private restoreRuntimeSnapshot(threadId: string, value: unknown): void {
+  private restoreRuntimeSnapshot(threadId: string, value: unknown, includeLatestRunning = true): void {
     const turns = asRecord(asRecord(value)?.initialTurnsPage)?.data;
     if (!Array.isArray(turns)) return;
     // Read recent turns only to reconcile accepted work and the current runtime.
@@ -174,7 +188,7 @@ export class SharedSessions {
     for (const [index, raw] of Array.from(turns.slice(0, 3).entries()).reverse()) {
       const turn = asRecord(raw), id = firstString(turn?.id);
       if (!turn || !id || this.terminalTurns.has(`${threadId}\0${id}`)) continue;
-      if (id !== expectedTurnId && index !== 0) continue;
+      if (id !== expectedTurnId && (index !== 0 || !includeLatestRunning || turn.status !== "inProgress")) continue;
       this.deps.notification({ method: "bridge/shared/turnSnapshot", params: { threadId, turn } });
       this.deliver({ method: "turn/started", params: { threadId, turn: { id, status: "inProgress" } } });
       if (["completed", "failed", "interrupted"].includes(String(turn.status))) {
