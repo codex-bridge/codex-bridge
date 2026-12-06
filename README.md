@@ -191,16 +191,16 @@ also lets you release ownership back to external Codex when Bridge permits it.
 - Shared-mode reconnects restore running sessions and eligible idle sessions used
   within the last 24 hours. Selection and saved messages count as usage. Older idle
   sessions wait for explicit activation; existing subscriptions do not expire on a timer.
-- Slack and Web retain live workflow activity. Telegram shows phase-end
+- Web retains live workflow activity. Slack and Telegram show phase-end
   summaries, with Run limited to execution statistics, and coalesces Working
-  status changes at a minimum 20-second interval; its clock does not refresh
+  status changes at a minimum 30-second interval; the clock does not refresh
   continuously.
 - Quota reminders are tracked separately by reset time. Ordinary updates are
   combined before Actions; exhausted limits are reported immediately.
-- Consecutive subdued Telegram workflow records share a Worklog card with counts
+- Consecutive subdued Slack and Telegram workflow records share a Worklog card with counts
   for earlier phases and details for the latest phase. Hook, quota and other
   notices retain their contents in separate Status cards. The first entry is sent
-  immediately; delivery pressure delays later updates. Replies and interactive
+  immediately; Telegram delivery pressure delays later updates. Replies and interactive
   prompts remain separate. Restart freezes old temporary cards and drops their pending updates;
   new events open fresh cards with fresh statistics. Conversation and task state
   are retained.

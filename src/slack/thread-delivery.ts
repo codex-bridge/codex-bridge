@@ -35,11 +35,17 @@ function slackErrorCode(error: unknown): string | null {
 export class SlackThreadDelivery {
   constructor(private readonly client: WebClient, private readonly recovery?: SlackRecoveryHooks) {}
 
+  private async permitted(options?: BridgeMessageOptions): Promise<boolean> {
+    return !options?.deliverySignal?.aborted && await options?.canSend?.() !== false && !options?.deliverySignal?.aborted;
+  }
+
   async send(chatId: string, target: SlackDeliveryTarget, content: SlackContent,
     options?: BridgeMessageOptions, allowRecovery = true, replacementId?: string): Promise<BridgeSentMessage | null> {
     try {
-      const response = await slackApiCall(() => timeSlackApi("chat.postMessage", () => this.client.chat.postMessage({ channel: target.channelId,
-        thread_ts: target.threadTs ?? undefined, ...content })));
+      const response = await slackApiCall(async () => await this.permitted(options)
+        ? timeSlackApi("chat.postMessage", () => this.client.chat.postMessage({ channel: target.channelId,
+          thread_ts: target.threadTs ?? undefined, ...content })) : null);
+      if (!response) return null;
       const verified = await this.verifyDestination(chatId, target, response, options);
       if (verified === true) {
         if (response.ts) this.recovery?.sent(chatId, target, response.ts);
@@ -70,6 +76,7 @@ export class SlackThreadDelivery {
 
   async edit(chatId: string, target: SlackDeliveryTarget, messageId: string, content: SlackContent,
     options?: BridgeMessageOptions, replace = false): Promise<boolean> {
+    if (!await this.permitted(options)) return false;
     if (replace) return this.replace(chatId, target, messageId, content, options);
     // Parent-card edits intentionally target the existing root anchor, never a new one.
     const destination = messageId === target.threadTs ? { ...target, threadTs: null } : target;
@@ -92,7 +99,9 @@ export class SlackThreadDelivery {
     // chat.update does not promise thread_ts in its response. Its immutable ts addresses
     // the message already verified on send; do not interpret absent metadata as root.
     try {
-      await slackApiCall(() => timeSlackApi("chat.update", () => this.client.chat.update({ channel: destination.channelId, ts: messageId, ...content })));
+      const response = await slackApiCall(async () => await this.permitted(options)
+        ? timeSlackApi("chat.update", () => this.client.chat.update({ channel: destination.channelId, ts: messageId, ...content })) : null);
+      if (!response) return false;
     } catch (error) {
       const code = slackErrorCode(error);
       if (!target.threadTs || (code !== "message_not_found" && code !== "thread_not_found")) throw error;
@@ -110,6 +119,7 @@ export class SlackThreadDelivery {
 
   private async recoverSendTarget(chatId: string, target: SlackDeliveryTarget,
     options: BridgeMessageOptions | undefined, allowRecovery: boolean): Promise<SlackDeliveryTarget | null> {
+    if (!await this.permitted(options)) return null;
     const next = allowRecovery ? await this.recovery?.recover(chatId, target, options?.messageSpec?.session?.id) : null;
     if (next === "pending") return null;
     if (next) return next;
@@ -119,6 +129,7 @@ export class SlackThreadDelivery {
 
   private async recoverEdit(chatId: string, target: SlackDeliveryTarget, messageId: string,
     content: SlackContent, options?: BridgeMessageOptions): Promise<boolean> {
+    if (!await this.permitted(options)) return false;
     if (readSlackSurface(content.blocks) === "session-status") return false;
     const next = await this.recovery?.recover(chatId, target, options?.messageSpec?.session?.id);
     if (!next || next === "pending") return false;

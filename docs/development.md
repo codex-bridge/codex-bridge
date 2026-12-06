@@ -122,8 +122,8 @@ Consecutive activity specs without actions share a card for the same session and
 delivery-lease generation at every load level. `activityGroup` carries semantic
 classification from the producer: execution phases use `worklog`, while notices
 use `status`. Missing classification conservatively preserves notice content;
-the Telegram transport never infers it from titles or message text. The optional
-metadata is additive and does not change Slack rendering, storage or configuration.
+neither chat transport infers it from titles or message text. The optional
+metadata is additive and does not change storage or configuration.
 Run, Called, Edited, Explored, Viewed and Thinking are execution phases; Hook,
 Plan, Waiting, Review, system notices, quotas, compaction and version reminders
 retain their content as notices.
@@ -147,9 +147,26 @@ Both categories use the same hard Telegram budget and known-card edit retry path
 status content waits for admission rather than disappearing through Worklog
 compression. No new wait window, model summarization or persistent queue is added.
 Codex version reminders use the same activity presentation: Slack renders context
-text, and Telegram merges a reminder with consecutive status notices before
+text, and both chat transports merge a reminder with consecutive status notices before
 Actions. Release checks, content, process-wide deduplication and delivery timing
 are unchanged; no version-specific aggregation rule is needed.
+The shared `bridge/messages/activity-coalescer.ts` owns logical entries, counts,
+category/order boundaries, edit retries and volatile restart behavior. Telegram
+supplies physical-chat pressure through its adapter; Slack uses next-tick flushes
+without adopting Telegram's quotas. Slack retains context rendering and existing
+`SlackThreadDelivery` continuation/replacement handling. A recovered physical
+thread and its aliases share the same logical source, so a combined card follows
+its existing message mapping rather than sending logical IDs to Slack. Files,
+plain-text replies and interactive specs also close the preceding activity group.
+Production Slack binds the same Bridge session/lease resolver; native and Bridge
+IDs cannot split a valid group. Captured lease guards and cancellation signals
+remain valid after buffer acceptance; transient producer admission guards need
+not survive it. Known buffered writes recheck those durable guards before SDK
+calls and rate-limit retries. Slack enqueue timing includes aggregation queue wait.
+Both transports stop their buffers before shutdown, dropping pending temporary
+updates instead of replaying them into the next process. No database migration or
+new configuration is required.
+
 Both production Telegram construction paths use `createTelegramMessageTransport`
 to bind Bridge's delivery-context resolver. It canonicalizes Bridge Session IDs
 and native Codex Thread IDs to the same session/lease key. Constructing a raw
@@ -260,11 +277,11 @@ Old turns of one thread deliver summaries one at a time. A summary overtaken whi
 waiting at the transport stays pending for the next idle period; this scheduling
 skip does not mark its destination unavailable.
 
-Telegram defaults to summary-only workflow output. Active phases aggregate and
+Slack and Telegram default to summary-only workflow output. Active phases aggregate and
 persist without a platform message ID. At the phase boundary or turn end, Bridge
 creates one summary in workflow order, before the next chronological message.
-Late results edit that summary rather than creating another block. Slack and Web
-keep their existing live previews. Telegram retains a Working panel with status
+Late results edit that summary rather than creating another block. Web
+keeps its existing live previews. Both chat transports retain a Working panel with status
 changes coalesced at a minimum thirty-second interval, without clock-only refreshes.
 It omits typing; approvals, questions, conversation replies and Actions remain
 available. Queue-count changes use the same interval and duplicate observations
@@ -285,14 +302,13 @@ retry flag and public-detail counts), `bridge.notification.error`, notification
 queue timing and transport delivery timing. The inbound metadata omits error
 payloads and detail text and is logged before Bridge routing or deduplication.
 
-Telegram hides Run phases, including their success and failure summaries. Events,
-counts and phase boundaries remain stored; Called, Edited and Working retain
-their own display rules. The summary policy declares hidden phase kinds; final
-delivery marks them `suppressed` without writing to the platform. Late results
-do not resend suppressed records; process restart discards their indexes. Existing messages are
-not deleted. Slack/Web Run output is unchanged.
+Slack and Telegram display Run statistics at phase boundaries without script
+previews. The summary policy can declare hidden phase kinds; these are marked
+`suppressed` without a platform write, but neither current chat policy hides Run.
+Suppressed records are not resent by late results; restart discards temporary
+indexes without deleting existing chat messages. Web retains live Run output.
 
-Stored TG Run counts use distinct upstream execution item IDs, not displayed
+Stored summary-only Run counts use distinct upstream execution item IDs, not displayed
 preview versions. Missing item identity makes the count unavailable rather than guessed.
 Other transports retain the existing displayed-content counting rule. Events and
 explicit failures continue to aggregate even when nothing is shown during a phase.
@@ -304,9 +320,9 @@ old cards and drops unsent closed phases rather than recovering delivery. New su
 creation uses the chronological queue; old-card edits continue to wait outside it
 for idle/background admission. Shared Telegram write budgets apply to both.
 
-The Telegram summary policy contains no live-progress preview interval. Working
+The Slack and Telegram summary policies contain no live-progress preview interval. Working
 has an independent interval shared by summary and live display policies; progress
-preview intervals belong only to the live TypeScript variant. Slack/Web keep their
+preview intervals belong only to the live TypeScript variant. Web keeps its
 existing display behavior. First summary creation does not wait for the separate
 background-edit admission.
 

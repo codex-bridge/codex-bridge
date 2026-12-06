@@ -11,7 +11,7 @@ import { timeTelegramApi } from "./delivery-timing.js";
 import { TelegramApiScheduler, telegramSchedulerFor, telegramDeliveryContext, TelegramDeliveryCancelled } from "./api-scheduler.js";
 import { classifyMessageEditError } from "../bridge/messages/edit-result.js";
 import { telegramBudgetFor, telegramRefreshPolicy } from "./delivery-budget.js";
-import { TelegramActivityCoalescer } from "./activity-coalescer.js";
+import { ActivityCoalescer } from "../bridge/messages/activity-coalescer.js";
 import type { BridgeChatPort } from "../bridge/contracts.js";
 
 type TelegramSendOptions = { disable_notification?: boolean; message_thread_id?: number };
@@ -25,7 +25,7 @@ export function createTelegramMessageTransport(bot: Bot, formatHtml: (text: stri
 export class TelegramMessageTransport implements BridgeMessageTransport {
   readonly name = "telegram";
   readonly refreshPolicy = telegramRefreshPolicy;
-  private readonly activity: TelegramActivityCoalescer;
+  private readonly activity: ActivityCoalescer;
 
   waitForBackgroundRefresh(sourceId: string, sessionId: string, signal: AbortSignal): Promise<boolean> {
     return telegramBudgetFor(this.bot).waitForRefresh(sourceId, sessionId, signal);
@@ -34,8 +34,8 @@ export class TelegramMessageTransport implements BridgeMessageTransport {
   constructor(private readonly bot: Bot, private readonly formatHtml: (text: string) => string,
     private readonly scheduler: TelegramApiScheduler = telegramSchedulerFor(bot),
     captureContext?: (source: string, sessionId: string) => Promise<ActivityDeliveryContext | null>) {
-    this.activity = new TelegramActivityCoalescer({
-      delay: chat => telegramBudgetFor(bot).activityDelay(chat), captureContext,
+    this.activity = new ActivityCoalescer({
+      delay: chat => telegramBudgetFor(bot).activityDelay(parseTelegramAddress(chat)!.chatId), captureContext,
       send: (source, spec, options) => this.sendRawSpec(source, spec, options),
       edit: (source, id, spec, options) => this.editRawSpec(source, id, spec, options)
     });

@@ -8,6 +8,8 @@ export type UnavailableThreadNotice =
   | { kind: "action-required" };
 
 export type BridgeMessageOptions = {
+  /** Internal monotonic enqueue time, preserving timing across transport buffers. */
+  queuedAt?: number;
   /** Native identity when a delivery belongs to a specific Codex turn. */
   turnId?: string;
   /** Recheck revocable delivery authorization immediately before each send. */

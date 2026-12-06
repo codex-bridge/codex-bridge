@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { TelegramActivityCoalescer } from "../src/telegram/activity-coalescer.js";
+import { ActivityCoalescer } from "../src/bridge/messages/activity-coalescer.js";
 import { TelegramDeliveryBudget, setTelegramBudget } from "../src/telegram/delivery-budget.js";
 import { createTelegramMessageTransport, TelegramMessageTransport } from "../src/telegram/transport.js";
 import { createActivityMessage, createMessage } from "../src/bridge/messages/factory.js";
@@ -27,7 +27,7 @@ function fixture(t: test.TestContext, initialBusy = true) {
   const writes: Array<{ source: string; id: string; spec: MessageSpec; edit: boolean }> = [];
   let beforeEdit = async () => {};
   let failSend = false;
-  const coalescer = new TelegramActivityCoalescer({
+  const coalescer = new ActivityCoalescer({
     delay: () => busy ? 60_000 : 0,
     captureContext: async (_source, id) => {
       const captured = revision;
@@ -72,14 +72,14 @@ test("normal load merges consecutive activity immediately on the next flush and 
   const f = fixture(t, false);
   const first = await f.send(activity("Run")), second = await f.send(activity("Called"));
   assert.equal(first!.message_id, "1"); assert.equal(first!.deferred, undefined);
-  assert.match(second!.message_id, /^tg-activity:/); assert.equal(second!.deferred, true);
+  assert.match(second!.message_id, /^activity:/); assert.equal(second!.deferred, true);
   assert.equal(f.writes.length, 1, "first entry is already visible; a following entry does not create another card");
   t.mock.timers.tick(1); await new Promise(setImmediate);
   assert.equal(f.writes.length, 2); assert.equal(f.writes[1]!.id, "1");
   assert.match(renderLegacyMessage(f.writes[1]!.spec), /Earlier · Run ×1\nLatest · Called\nCalled/);
   f.busy(true);
   const third = await f.send(activity("Edited"));
-  assert.match(third!.message_id, /^tg-activity:/); assert.equal(f.writes.length, 2);
+  assert.match(third!.message_id, /^activity:/); assert.equal(f.writes.length, 2);
   f.busy(false);
   await f.send(notice("Hook"));
   await f.send(reply());
@@ -173,7 +173,7 @@ for (const busy of [false, true]) test(`version reminders join preceding activit
 for (const delay of [0, 60_000]) test(`restart freezes both physical and logical activity IDs at delay ${delay}`, async t => {
   let next = 0;
   const cards = new Map<string, string>();
-  const make = () => new TelegramActivityCoalescer({
+  const make = () => new ActivityCoalescer({
     delay: () => delay,
     send: async (_source, spec) => { const id = String(++next); cards.set(id, renderLegacyMessage(spec)); return { message_id: id }; },
     edit: async (_source, id, spec) => { cards.set(id, renderLegacyMessage(spec)); return true; }
@@ -248,7 +248,7 @@ test("an admission guard can retire its producer state after buffered acceptance
 
 test("missing logical IDs never become numeric Telegram IDs or new sends", async t => {
   const f = fixture(t);
-  assert.equal(await f.edit("tg-activity:expired", activity("Run")), false);
+  assert.equal(await f.edit("activity:expired", activity("Run")), false);
   f.failSend(); await assert.rejects(f.send(activity("Run")));
   assert.deepEqual(f.writes, []);
 });
@@ -320,7 +320,7 @@ for (const initialWrites of [0, 12]) test(`the Telegram transport performs three
   for (let i = 0; i < 20; i++) ids.push((await transport.sendMessageSpec("telegram:-1:10", activity(`Stage ${i}`)))!.message_id);
   await transport.sendMessageSpec("telegram:-1:10", reply());
   assert.deepEqual(calls.map(c => c.operation), ["send", "edit", "send"]);
-  assert.equal(calls[1]!.id, 1); assert.ok(ids.slice(1).every(id => id.startsWith("tg-activity:")));
+  assert.equal(calls[1]!.id, 1); assert.ok(ids.slice(1).every(id => id.startsWith("activity:")));
   assert.equal(await transport.editMessageText("telegram:-1:10", ids[1]!, "Unsafe unstructured replacement"), false);
   assert.equal(calls.length, 3);
 });
@@ -393,7 +393,7 @@ for (const initialWrites of [0, 12]) test(`production transport merges Bridge an
 test("stop cancels an in-flight buffer flush before draining its source queue", async () => {
   let enter!: () => void;
   const entered = new Promise<void>(resolve => { enter = resolve; });
-  const coalescer = new TelegramActivityCoalescer({
+  const coalescer = new ActivityCoalescer({
     delay: () => 60_000, send: async () => ({ message_id: "1" }),
     edit: async (_source, _id, _spec, options) => {
       enter();

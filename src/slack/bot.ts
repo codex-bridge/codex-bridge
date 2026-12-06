@@ -126,7 +126,8 @@ export function buildSlackBot(config: AppConfig, service: BridgeSlackBotPort, co
     rootSpec: (sourceId, threadTs, sessionId) => service.renderSlackContinuationRoot(sourceId, threadTs, sessionId),
     callbackSecret: config.bridgeCallbackSecret, botUserId: () => botUserId,
     onReady: (sourceId) => service.refreshSlackContinuation(sourceId) });
-  const transport = new SlackMessageTransport(client, config.bridgeCallbackSecret, continuations);
+  const transport = new SlackMessageTransport(client, config.bridgeCallbackSecret, continuations,
+    service.captureActivityDeliveryContext?.bind(service));
   service.registerMessageTransport(transport);
 
   let teamIdFallback = "unknown";
@@ -406,6 +407,7 @@ export function buildSlackBot(config: AppConfig, service: BridgeSlackBotPort, co
       });
     },
     stop: async () => {
+      await transport.stop();
       await app.stop();
     }
   };

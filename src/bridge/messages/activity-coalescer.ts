@@ -1,32 +1,31 @@
 import { randomUUID } from "node:crypto";
-import { KeyedQueue } from "../shared/keyed-queue.js";
-import { logger } from "../logging/logger.js";
-import { createActivityMessage } from "../bridge/messages/factory.js";
-import { TEMPORARY_MESSAGE_BODY_MAX_LENGTH, truncateTemporaryMessageSpec } from "../bridge/messages/temporary.js";
-import { messageBodyPartText } from "../bridge/messages/content.js";
-import type { MessageSpec } from "../bridge/messages/types.js";
-import type { ActivityDeliveryContext, BridgeMessageOptions, BridgeSentMessage } from "../bridge/transport.js";
-import { classifyMessageEditError } from "../bridge/messages/edit-result.js";
-import { parseTelegramAddress } from "../shared/telegram-address.js";
+import { KeyedQueue } from "../../shared/keyed-queue.js";
+import { logger } from "../../logging/logger.js";
+import { createActivityMessage } from "./factory.js";
+import { TEMPORARY_MESSAGE_BODY_MAX_LENGTH, truncateTemporaryMessageSpec } from "./temporary.js";
+import { messageBodyPartText } from "./content.js";
+import type { MessageSpec } from "./types.js";
+import type { ActivityDeliveryContext, BridgeMessageOptions, BridgeSentMessage } from "../transport.js";
+import { classifyMessageEditError } from "./edit-result.js";
 
-const PREFIX = "tg-activity:";
+const PREFIX = "activity:";
 const MAX_ENTRIES = 32;
 const MAX_TRACKED = 2048;
 type Entry = { id: string; spec: MessageSpec; canSend: () => Promise<boolean>; signal?: AbortSignal; batch: Batch };
 type Batch = { source: string; context: string; physicalId: string; entries: Entry[]; dirty: boolean;
   group: "worklog" | "status"; rendered?: string; unavailable: boolean; timer?: ReturnType<typeof setTimeout> };
 type Dependencies = {
-  delay: (physicalChatId: string) => number;
+  delay: (sourceId: string) => number;
   captureContext?: (source: string, sessionId: string) => Promise<ActivityDeliveryContext | null>;
   send: (source: string, spec: MessageSpec, options?: BridgeMessageOptions) => Promise<BridgeSentMessage | null>;
   edit: (source: string, id: string, spec: MessageSpec, options?: BridgeMessageOptions) => Promise<boolean>;
 };
 
-/** Keeps logical activity entries separate while sharing their physical TG card.
+/** Keeps logical activity entries separate while sharing their physical chat card.
  * A first send is confirmed normally. Later merged entries are accepted into a
  * bounded volatile buffer; unknown first sends are never automatically replayed.
  */
-export class TelegramActivityCoalescer {
+export class ActivityCoalescer {
   private readonly queue = new KeyedQueue();
   private readonly current = new Map<string, Batch>();
   private readonly entries = new Map<string, Entry>();
@@ -38,7 +37,7 @@ export class TelegramActivityCoalescer {
   constructor(private readonly deps: Dependencies) {}
 
   private key(source: string, id: string): string { return `${source}:${id}`; }
-  private delay(source: string): number { return this.deps.delay(parseTelegramAddress(source)!.chatId); }
+  private delay(source: string): number { return this.deps.delay(source); }
   private group(spec: MessageSpec): Batch["group"] { return spec.activityGroup ?? "status"; }
   private fits(batch: Batch, spec: MessageSpec): boolean {
     return batch.group === "worklog" || [...batch.entries.map(entry => entry.spec), spec]
@@ -80,7 +79,8 @@ export class TelegramActivityCoalescer {
         this.schedule(batch);
         return { message_id: id, deferred: true };
       }
-      const sent = await this.deps.send(source, spec, this.options(options));
+      const sent = await this.deps.send(source, spec, this.options({ ...options,
+        canSend: async () => await context?.canSend() !== false && await options?.canSend?.() !== false }));
       if (sent && context) {
         const created: Batch = { source, context: context.key, physicalId: sent.message_id, entries: [], dirty: false,
           group: this.group(spec), rendered: JSON.stringify(spec), unavailable: false };
@@ -105,13 +105,15 @@ export class TelegramActivityCoalescer {
         const batch = entry.batch;
         await this.flush(batch);
         if (this.current.get(source) === batch) this.current.delete(source);
+        const guardedOptions = this.options({ ...options,
+          canSend: async () => await entry.canSend() && await options?.canSend?.() !== false });
         if (batch.entries.length === 1) {
-          const result = await this.deps.edit(source, batch.physicalId, spec, this.options(options));
+          const result = await this.deps.edit(source, batch.physicalId, spec, guardedOptions);
           if (result) { entry.spec = spec; batch.group = this.group(spec); batch.rendered = JSON.stringify(spec); batch.dirty = false; }
           return result;
         }
         // A critical replacement cannot turn an entire shared card into one entry.
-        const sent = await this.deps.send(source, spec, this.options(options));
+        const sent = await this.deps.send(source, spec, guardedOptions);
         if (!sent) return false;
         const separate: Batch = { source, context: batch.context, physicalId: sent.message_id, entries: [], dirty: false,
           group: this.group(spec), rendered: JSON.stringify(spec), unavailable: false };
@@ -207,7 +209,7 @@ export class TelegramActivityCoalescer {
       void this.queue.run(batch.source, async () => {
         if (this.delay(batch.source)) this.schedule(batch);
         else await this.flush(batch);
-      }).catch(error => logger.warn("telegram.activity.flush_failed", { error: String(error) }));
+      }).catch(error => logger.warn("bridge.activity.flush_failed", { error: String(error) }));
     }, Math.max(retry ? 20_000 : 1, this.delay(batch.source)));
     batch.timer.unref();
   }
@@ -256,7 +258,7 @@ export class TelegramActivityCoalescer {
       if (result === "synced") { batch.rendered = rendered; batch.dirty = false; return true; }
       if (result === "retryable") this.schedule(batch, true);
       else batch.unavailable = true;
-      logger.warn("telegram.activity.edit_failed", { sourceId: batch.source, result });
+      logger.warn("bridge.activity.edit_failed", { sourceId: batch.source, result });
       return false;
     }
   }

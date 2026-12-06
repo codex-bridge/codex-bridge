@@ -120,7 +120,7 @@ test("Slack context preserves literal punctuation, newlines and Unicode within t
   }
 });
 
-test("Slack send and edit keep the full summary in Activity fallback text", async () => {
+test("Slack send and changed edit keep the full summary in Activity fallback text", async t => {
   const requests: Array<Record<string, unknown>> = [];
   const request = async (payload: Record<string, unknown>) => {
     requests.push(payload);
@@ -128,18 +128,21 @@ test("Slack send and edit keep the full summary in Activity fallback text", asyn
   };
   const client = { chat: { postMessage: request, update: request } } as unknown as WebClient;
   const transport = new SlackMessageTransport(client);
+  t.after(() => transport.stop());
   const spec = summary();
+  const updated = { ...spec, body: [{ type: "text" as const, text: "Run ×2 · Succeeded ×2" }] };
   await transport.sendMessageSpec("slack:T:C", spec);
-  await transport.editMessageSpec("slack:T:C", "1.0001", spec);
+  await transport.editMessageSpec("slack:T:C", "1.0001", updated);
   assert.equal(requests.length, 2);
-  for (const payload of requests) {
-    assert.equal(payload.text, "Run · /workspace/project\nRun ×1 · Succeeded ×1");
+  for (const [index, payload] of requests.entries()) {
+    const count = index + 1;
+    assert.equal(payload.text, `Run · /workspace/project\nRun ×${count} · Succeeded ×${count}`);
     assert.equal((payload.blocks as KnownBlock[]).length, 1);
-    assert.equal(contextText(payload.blocks as KnownBlock[]), "Run · /workspace/project ·\nRun ×1 · Succeeded ×1");
+    assert.equal(contextText(payload.blocks as KnownBlock[]), `Run · /workspace/project ·\nRun ×${count} · Succeeded ×${count}`);
   }
 });
 
-test("Slack updates old rich-text cards in place after a definite block mismatch", async () => {
+test("Slack updates this process's standalone rich-text cards after a definite block mismatch", async t => {
   const requests: Array<Record<string, unknown>> = [];
   const client = { chat: {
     update: async (payload: Record<string, unknown>) => {
@@ -149,11 +152,13 @@ test("Slack updates old rich-text cards in place after a definite block mismatch
       }
       return { ok: true };
     },
-    postMessage: async () => assert.fail("must not send a replacement"),
+    postMessage: async () => ({ channel: "C", ts: "old-card" }),
     delete: async () => assert.fail("must not delete the old card")
   } } as unknown as WebClient;
   const spec = summary();
-  assert.equal(await new SlackMessageTransport(client).editMessageSpec("slack:T:C", "old-card", spec), true);
+  const transport = new SlackMessageTransport(client); t.after(() => transport.stop());
+  await transport.sendMessageSpec("slack:T:C", { ...spec, presentation: undefined });
+  assert.equal(await transport.editMessageSpec("slack:T:C", "old-card", spec), true);
   assert.equal(requests.length, 2);
   for (const payload of requests) {
     assert.equal(payload.ts, "old-card");
@@ -162,13 +167,16 @@ test("Slack updates old rich-text cards in place after a definite block mismatch
   assert.equal((requests[1]!.blocks as KnownBlock[])[0]?.type, "markdown");
 });
 
-test("Slack does not apply the old-card fallback to unknown failures or normal replies", async () => {
+test("Slack does not apply the standalone fallback to unknown failures or normal replies", async t => {
   for (const code of ["request_timeout", "block_mismatch"]) {
     let attempts = 0;
     const error = Object.assign(new Error(code), { data: { error: code } });
-    const client = { chat: { update: async () => { attempts++; throw error; } } } as unknown as WebClient;
+    const client = { chat: { postMessage: async () => ({ channel: "C", ts: "old-card" }),
+      update: async () => { attempts++; throw error; } } } as unknown as WebClient;
     const spec = code === "block_mismatch" ? { ...summary(), presentation: undefined } : summary();
-    await assert.rejects(new SlackMessageTransport(client).editMessageSpec("slack:T:C", "old-card", spec), error);
+    const transport = new SlackMessageTransport(client); t.after(() => transport.stop());
+    await transport.sendMessageSpec("slack:T:C", { ...spec, presentation: undefined });
+    await assert.rejects(transport.editMessageSpec("slack:T:C", "old-card", spec), error);
     assert.equal(attempts, 1);
   }
 });

@@ -4,7 +4,8 @@ import { WebClient } from "@slack/web-api";
 import type {
   BridgeMessageOptions,
   BridgeMessageTransport,
-  BridgeSentMessage
+  BridgeSentMessage,
+  ActivityDeliveryContext
 } from "../bridge/transport.js";
 import { renderLegacyMessage } from "../bridge/messages/legacy-adapter.js";
 import type { MessageSpec } from "../bridge/messages/types.js";
@@ -20,6 +21,7 @@ import { performance } from "node:perf_hooks";
 import { timeSlackApi, timeSlackDelivery, type SlackDeliveryOperation } from "./delivery-timing.js";
 import { sendSlackFile } from "./file-delivery.js";
 import type { OutgoingFile, SentFile } from "../bridge/files/types.js";
+import { ActivityCoalescer } from "../bridge/messages/activity-coalescer.js";
 
 type SlackChatRef = {
   channelId: string;
@@ -56,20 +58,29 @@ export function parseSlackChatId(chatId: string): SlackChatRef | null {
 
 export class SlackMessageTransport implements BridgeMessageTransport {
   readonly name = "slack";
+  readonly refreshPolicy = { typingEnabled: false, progressMode: "summary", workingIntervalMs: 30_000 } as const;
   private readonly delivery: SlackThreadDelivery;
+  private readonly activity: ActivityCoalescer;
   private readonly endpointQueue = new KeyedQueue();
 
   constructor(
     private readonly client: WebClient,
     private readonly callbackSecret: string | null = null,
-    private readonly continuations?: SlackContinuations
+    private readonly continuations?: SlackContinuations,
+    captureContext?: (source: string, sessionId: string) => Promise<ActivityDeliveryContext | null>
   ) { this.delivery = new SlackThreadDelivery(client, continuations ? {
     recover: (chatId, target, sessionId) => continuations.recover(chatId, target, sessionId),
     sent: (chatId, target, messageId) => continuations.remember(chatId, target, messageId),
     replaced: (chatId, oldId, newId) => continuations.replaced(chatId, oldId, newId),
     reserveReplacement: (chatId, messageId) => continuations.reserveReplacement(chatId, messageId),
     rejectReplacement: (chatId, messageId) => continuations.rejectReplacement(chatId, messageId)
-  } : undefined); }
+  } : undefined);
+    this.activity = new ActivityCoalescer({ delay: () => 0, captureContext,
+      send: (source, spec, options) => this.sendRawText(source, renderLegacyMessage(spec), { ...options, messageSpec: spec }),
+      edit: (source, id, spec, options) => this.editRawText(source, id, renderLegacyMessage(spec), { ...options, messageSpec: spec }) });
+  }
+
+  async stop(): Promise<void> { await this.activity.stop(); await this.endpointQueue.drain(); }
 
   resolveConversationId(chatId: string): string {
     return this.continuations?.resolveSource(chatId) ?? chatId;
@@ -85,9 +96,8 @@ export class SlackMessageTransport implements BridgeMessageTransport {
   }
 
   private inConversation<T>(chatId: string, name: SlackDeliveryOperation,
-    operation: (sourceId: string) => Promise<T>, spec?: MessageSpec): Promise<T> {
+    operation: (sourceId: string) => Promise<T>, spec?: MessageSpec, queuedAt = performance.now()): Promise<T> {
     const sourceId = this.resolveConversationId(chatId);
-    const queuedAt = performance.now();
     const run = () => timeSlackDelivery({ chatId: sourceId, operation: name, queuedAt, queued: Boolean(this.continuations),
       messageKind: spec?.kind, messageLabel: spec?.title.split(" · ", 1)[0] }, () => operation(sourceId));
     return this.continuations ? this.endpointQueue.run(sourceId, run) : run();
@@ -103,6 +113,7 @@ export class SlackMessageTransport implements BridgeMessageTransport {
   }
 
   async sendFile(chatId: string, file: OutgoingFile, options?: BridgeMessageOptions): Promise<SentFile | null> {
+    await this.activity.boundary(this.resolveConversationId(chatId));
     return this.inConversation(chatId, "send_file", sourceId => sendSlackFile(this.client, sourceId, file, {
       target: () => this.target(sourceId), canSend: options?.canSend,
       recover: target => this.continuations?.recover(sourceId, target, file.sessionId) ?? Promise.resolve(null)
@@ -114,7 +125,7 @@ export class SlackMessageTransport implements BridgeMessageTransport {
     messageSpec: MessageSpec,
     options?: BridgeMessageOptions
   ): Promise<BridgeSentMessage | null> {
-    return this.sendMessage(chatId, renderLegacyMessage(messageSpec), { ...options, messageSpec });
+    return this.activity.send(this.resolveConversationId(chatId), messageSpec, { ...options, queuedAt: performance.now() });
   }
 
   async sendMessage(
@@ -122,10 +133,17 @@ export class SlackMessageTransport implements BridgeMessageTransport {
     text: string,
     options?: BridgeMessageOptions
   ): Promise<BridgeSentMessage | null> {
+    if (options?.messageSpec) return this.sendMessageSpec(chatId, options.messageSpec, options);
+    options = { ...options, queuedAt: performance.now() };
+    await this.activity.boundary(this.resolveConversationId(chatId));
+    return this.sendRawText(chatId, text, options);
+  }
+
+  private async sendRawText(chatId: string, text: string, options?: BridgeMessageOptions): Promise<BridgeSentMessage | null> {
     return this.inConversation(chatId, "send", async (sourceId) => {
       const ref = this.target(sourceId);
       return this.delivery.send(sourceId, ref, { text, blocks: this.buildBlocks(sourceId, text, options) }, options);
-    }, options?.messageSpec);
+    }, options?.messageSpec, options?.queuedAt);
   }
 
   async editMessageText(
@@ -134,6 +152,13 @@ export class SlackMessageTransport implements BridgeMessageTransport {
     text: string,
     options?: BridgeMessageOptions
   ): Promise<boolean> {
+    if (options?.messageSpec) return this.editMessageSpec(chatId, messageId, options.messageSpec, options);
+    const source = this.resolveConversationId(chatId);
+    if (this.activity.has(source, messageId) || this.activity.isLogical(messageId)) return false;
+    return this.editRawText(source, messageId, text, options);
+  }
+
+  private async editRawText(chatId: string, messageId: string, text: string, options?: BridgeMessageOptions): Promise<boolean> {
     return this.inConversation(chatId, "edit", async (sourceId) => {
       const ref = this.target(sourceId);
       const mapped = this.continuations?.message(sourceId, messageId);
@@ -153,7 +178,7 @@ export class SlackMessageTransport implements BridgeMessageTransport {
         const legacySpec = { ...updatedOptions.messageSpec, presentation: undefined };
         return edit(renderSlackMessageSpec(sourceId, legacySpec, this.callbackSecret));
       }
-    }, options?.messageSpec);
+    }, options?.messageSpec, options?.queuedAt);
   }
 
   async editMessageSpec(
@@ -162,10 +187,14 @@ export class SlackMessageTransport implements BridgeMessageTransport {
     messageSpec: MessageSpec,
     options?: BridgeMessageOptions
   ): Promise<boolean> {
-    return this.editMessageText(chatId, messageId, renderLegacyMessage(messageSpec), { ...options, messageSpec });
+    return this.activity.edit(this.resolveConversationId(chatId), messageId, messageSpec, { ...options, queuedAt: performance.now() });
   }
 
   async deleteMessage(chatId: string, messageId: string): Promise<boolean> {
+    return this.activity.remove(this.resolveConversationId(chatId), messageId, id => this.deleteRawMessage(chatId, id));
+  }
+
+  private async deleteRawMessage(chatId: string, messageId: string): Promise<boolean> {
     return this.inConversation(chatId, "delete", async (sourceId) => {
       const ref = this.target(sourceId);
       const mapped = this.continuations?.message(sourceId, messageId);
@@ -181,6 +210,11 @@ export class SlackMessageTransport implements BridgeMessageTransport {
     text?: string,
     contentBlocks?: unknown[]
   ): Promise<boolean> {
+    const source = this.resolveConversationId(chatId);
+    if (this.activity.isPlainActivity(source, messageId)) return true;
+    const physicalId = this.activity.physicalId(source, messageId);
+    if (this.activity.isLogical(messageId) && !physicalId) return false;
+    messageId = physicalId ?? messageId;
     return this.inConversation(chatId, "clear_actions", async (sourceId) => {
       const ref = this.target(sourceId);
       const mapped = this.continuations?.message(sourceId, messageId);

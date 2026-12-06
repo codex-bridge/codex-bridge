@@ -8,7 +8,7 @@ import { BridgeStore } from "../src/store/index.js";
 import { SlackContinuations } from "../src/slack/continuations.js";
 import { SlackMessageTransport } from "../src/slack/transport.js";
 import { renderSessionStatus } from "../src/bridge/sessions/state-presentation.js";
-import { createMessage } from "../src/bridge/messages/factory.js";
+import { createActivityMessage, createMessage } from "../src/bridge/messages/factory.js";
 import { resolveSlackInteractionContext } from "../src/slack/interactions/context.js";
 import { createSlackMessageHandler } from "../src/slack/message-handler.js";
 import type { BridgeSlackMessagePort } from "../src/bridge/contracts.js";
@@ -86,6 +86,30 @@ function fixture(file = ":memory:") {
 
 const reply = () => createMessage({ kind: "codex", session: { id: "codex-session", directory: "/workspace/project" },
   body: [{ type: "text", text: "REPLY" }] });
+
+test("a shared Worklog follows a recovered Slack thread and edits through its new source alias", async t => {
+  const f = fixture(); t.after(async () => { await f.transport.stop(); f.close(); });
+  f.missing.delete("1.0001");
+  const activity = (label: string, text: string) => createActivityMessage({ kind: "progress", activityGroup: "worklog",
+    titleLabel: label, session: { id: "codex-session", directory: "/workspace/project" }, body: [{ type: "text", text }] });
+  const first = (await f.transport.sendMessageSpec(source, activity("Run", "run stats")))!;
+  const second = (await f.transport.sendMessageSpec(source, activity("Edited", "a.ts (+1 -0)")))!;
+  assert.equal(second.deferred, true);
+  f.missing.add("1.0001");
+  await f.transport.sendMessageSpec(source, reply());
+  const root = f.posts.find(post => post.metadata?.event_type === "bridge_thread_continuation")!;
+  assert.ok(root);
+  const relocated = f.posts.find(post => post.thread_ts === root.ts && post.text.startsWith("Worklog"))!;
+  assert.ok(relocated);
+  assert.match(relocated.text, /Earlier · Run ×1\nLatest · Edited\na.ts \(\+1 -0\)/);
+  const alias = `slack:TTEST:CTEST:${root.ts}`;
+  assert.equal(await f.transport.editMessageSpec(alias, second.message_id, activity("Edited", "a.ts (+2 -0)")), true);
+  assert.equal(f.edits.at(-1)!.ts, relocated.ts);
+  assert.match(f.edits.at(-1)!.text!, /a.ts \(\+2 -0\)/);
+  assert.notEqual(relocated.ts, first.message_id);
+  assert.equal(f.posts.filter(post => post.metadata?.event_type === "bridge_thread_continuation").length, 1);
+  assert.ok(!JSON.stringify([...f.posts, ...f.edits, ...f.deletes]).includes("activity:"));
+});
 
 test("missing parent creates one status root, delivers current content, and reuses it for concurrent replies", async () => {
   const f = fixture();
