@@ -47,6 +47,7 @@ type MessageContentInput = {
   delivery?: DeliverySpec;
   titleLabel?: string;
   presentation?: MessageSpec["presentation"];
+  activityGroup?: MessageSpec["activityGroup"];
   surface?: MessageSpec["surface"];
   assistantDisplay?: MessageSpec["assistantDisplay"];
   assistantDelivery?: MessageSpec["assistantDelivery"];
@@ -80,6 +81,7 @@ export function createMessage(input: CreateMessageInput): MessageSpec {
     actions: [...(input.actions ?? [])],
     ...(input.delivery ? { delivery: input.delivery } : {}),
     ...(input.presentation ? { presentation: input.presentation } : {}),
+    ...(input.activityGroup ? { activityGroup: input.activityGroup } : {}),
     ...(input.surface ? { surface: input.surface } : {}),
     ...(input.assistantDisplay ? { assistantDisplay: input.assistantDisplay } : {}),
     ...(input.assistantDelivery ? { assistantDelivery: input.assistantDelivery } : {}),
@@ -93,7 +95,7 @@ export function createCodexMessage(input: MessageInput): MessageSpec {
 }
 
 export function createActivityMessage(input: CreateMessageInput): MessageSpec {
-  return { ...createMessage({ ...input, presentation: "activity" }), activityLabel: input.titleLabel ?? MESSAGE_LABELS[input.kind] };
+  return { ...createMessage({ ...input, presentation: "activity", activityGroup: input.activityGroup ?? "status" }), activityLabel: input.titleLabel ?? MESSAGE_LABELS[input.kind] };
 }
 
 export function createCalledMessage(input: MessageInput): MessageSpec {

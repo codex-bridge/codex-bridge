@@ -197,10 +197,11 @@ also lets you release ownership back to external Codex when Bridge permits it.
   continuously.
 - Quota reminders are tracked separately by reset time. Ordinary updates are
   combined before Actions; exhausted limits are reported immediately.
-- Consecutive subdued Telegram activity records for the same session share a
-  Worklog card even at normal load. The first entry is sent immediately; delivery
-  pressure only delays later updates. Replies and interactive prompts remain
-  separate. Restart freezes old temporary cards and drops their pending updates;
+- Consecutive subdued Telegram workflow records share a Worklog card with counts
+  for earlier phases and details for the latest phase. Hook, quota and other
+  notices retain their contents in separate Status cards. The first entry is sent
+  immediately; delivery pressure delays later updates. Replies and interactive
+  prompts remain separate. Restart freezes old temporary cards and drops their pending updates;
   new events open fresh cards with fresh statistics. Conversation and task state
   are retained.
 - Successful automatic approval reviews stay quiet. Review problems, approval

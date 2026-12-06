@@ -6,6 +6,7 @@ import { createActivityMessage, createMessage } from "../src/bridge/messages/fac
 import { renderLegacyMessage } from "../src/bridge/messages/legacy-adapter.js";
 import { createProgressMessageSpec, type ProgressRenderEvent } from "../src/bridge/renderers/progress.js";
 import { createThreadHistoryEntrySpec } from "../src/bridge/renderers/thread-history.js";
+import { normalizeProgressEvent } from "../src/bridge/progress/normalizer.js";
 import type { AppServerProgressEvent } from "../src/codex/client.js";
 import { renderSlackMessageSpec } from "../src/slack/message-renderer.js";
 import { renderTelegramMessageSpec } from "../src/telegram/message-renderer.js";
@@ -53,15 +54,16 @@ test("all live progress branches are activity at construction while history keep
           lineStatsAvailable: true, diffPreview: "@@\n+new" }] : null,
         failed, text: "observed", failureReason: failed ? "timeout" : null
       };
-      const live = createProgressMessageSpec({ directory: "/workspace/project", event });
+      const live = createProgressMessageSpec({ directory: "/workspace/project", event, phaseKind: normalizeProgressEvent(event)?.kind });
       const history = createThreadHistoryEntrySpec({ directory: "/workspace/project", entry: {
         kind: "progress", event, itemId: "item-1", turnId: "turn-1"
       } });
       assert.equal(live.presentation, "activity", label);
       assert.equal(history.presentation, undefined, label);
-      const { presentation, activityLabel, ...content } = live;
+      const { presentation, activityLabel, activityGroup, ...content } = live;
       assert.equal(presentation, "activity");
       assert.equal(activityLabel, label);
+      assert.equal(activityGroup, label === "System" ? "status" : "worklog");
       assert.deepEqual(content, history);
       assert.equal(renderSlackMessageSpec("slack:T:C", live, null)[0]?.type, "context");
       assert.match(renderTelegramMessageSpec(live).markdown, /^<footer>/);

@@ -140,6 +140,7 @@ export class ProgressService {
     const preview = truncateTemporaryMessageSpec(createProgressMessageSpec({
       directory: this.deps.getSessionDirectory(session),
       event: { ...event, failureReason: normalized.failureReason },
+      phaseKind: normalized.kind,
       includeLivePreview: true
     }));
     preview.session = { id: session.id, directory: this.deps.getSessionDirectory(session) };

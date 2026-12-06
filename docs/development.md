@@ -95,14 +95,36 @@ entry. The existing physical-chat output scheduler remains responsible for rate
 limits. Shutdown stops polling and drains accepted updates before closing Bridge
 and the database. No middleware timeout abandons a still-running business action.
 
-Consecutive activity specs without actions share a Worklog card for the same
-session and delivery-lease generation at every load level. The first entry sends
-immediately. Pressure controls only when buffered entries are flushed; without
-pressure, the existing next-tick flush updates the same card. Replies, interactive
-specs, source/session/lease changes and the existing entry limit close the group.
-The write budget, size limits and chronological boundaries are unchanged.
+Consecutive activity specs without actions share a card for the same session and
+delivery-lease generation at every load level. `activityGroup` carries semantic
+classification from the producer: execution phases use `worklog`, while notices
+use `status`. Missing classification conservatively preserves notice content;
+the Telegram transport never infers it from titles or message text. The optional
+metadata is additive and does not change Slack rendering, storage or configuration.
+Run, Called, Edited, Explored, Viewed and Thinking are execution phases; Hook,
+Plan, Waiting, Review, system notices, quotas, compaction and version reminders
+retain their content as notices.
+
+Worklog shows counts of earlier logical phases by label and the latest phase's
+detail. An edit replaces its logical entry rather than incrementing that count;
+an old entry's late update cannot replace the latest detail. Counts are phase
+counts, independent of the Run/tool totals inside a phase. Unchanged rendered
+cards skip the transport edit. The first entry remains a normal immediate send;
+subsequent same-category entries share that physical card through logical IDs.
+Worklog retains the existing temporary text truncation and bounded entry mapping.
+
+Notices retain their ordered labeled bodies in a separate Status card. Appending
+past the temporary body budget starts another card instead of truncating combined
+notice content. Individual producers keep their own existing truncation/dedup
+rules. Changing category closes the previous group so interleaved workflow and
+notices cannot merge across each other. Replies, interactive specs, source/session/
+lease changes and the existing 32-entry limit also close a group. Pressure only
+delays buffered flushes; without pressure the existing next-tick flush applies.
+Both categories use the same hard Telegram budget and known-card edit retry path;
+status content waits for admission rather than disappearing through Worklog
+compression. No new wait window, model summarization or persistent queue is added.
 Codex version reminders use the same activity presentation: Slack renders context
-text, and Telegram merges a reminder with consecutive subdued entries before
+text, and Telegram merges a reminder with consecutive status notices before
 Actions. Release checks, content, process-wide deduplication and delivery timing
 are unchanged; no version-specific aggregation rule is needed.
 Both production Telegram construction paths use `createTelegramMessageTransport`

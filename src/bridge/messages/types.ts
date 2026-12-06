@@ -81,5 +81,7 @@ export type MessageSpec = {
   presentation?: "activity";
   /** Semantic label retained separately from the directory-bearing title. */
   activityLabel?: string;
+  /** Workflow detail may collapse; status notices retain their ordered content. */
+  activityGroup?: "worklog" | "status";
   surface?: "session-selector" | "session-status" | "action-result";
 };

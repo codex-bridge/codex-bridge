@@ -15,7 +15,10 @@ import type { SessionRecord } from "../src/shared/types.js";
 
 logger.configureOutput({ console: "none", file: false });
 const activity = (label: string, text = label, id = "session") => createActivityMessage({
-  kind: "progress", titleLabel: label, session: { id, directory: "/project" }, body: [{ type: "text", text }]
+  kind: "progress", activityGroup: "worklog", titleLabel: label, session: { id, directory: "/project" }, body: [{ type: "text", text }]
+});
+const notice = (label: string, text = label, id = "session") => createActivityMessage({
+  kind: "system", titleLabel: label, session: { id, directory: "/project" }, body: [{ type: "text", text }]
 });
 const reply = () => createMessage({ kind: "codex", session: { id: "session", directory: "/project" }, body: [{ type: "text", text: "Done" }] });
 
@@ -57,12 +60,11 @@ test("twenty congested activity records become one card plus one edit before the
   const merged = f.writes[1]!.spec;
   assert.equal(merged.title, "Worklog · /project"); assert.equal(merged.presentation, "activity");
   const text = renderLegacyMessage(merged);
-  assert.match(text, /^Worklog · \/project\nRun:\nrecord 0\nCalled:\nrecord 1/);
+  assert.equal(text, "Worklog · /project\nEarlier · Run ×10 · Called ×9\nLatest · Called\nrecord 19");
   const rendered = renderTelegramMessageSpec(merged);
-  assert.match(rendered.markdown, /^<footer>Worklog · \/project<br>Run:<br>record 0<br>Called:/);
+  assert.match(rendered.markdown, /^<footer>Worklog · \/project<br>Earlier · Run ×10 · Called ×9<br>Latest · Called<br>record 19/);
   assert.equal(rendered.html, text, "HTML fallback retains the same group spacing");
-  let position = -1;
-  for (let i = 0; i < 20; i++) { const next = text.indexOf(`record ${i}`, position + 1); assert.ok(next > position); position = next; }
+  assert.doesNotMatch(text, /record (?:[0-9]|1[0-8])(?:\n|$)/);
 });
 
 test("normal load merges consecutive activity immediately on the next flush and pressure changes retain the same card", async t => {
@@ -74,29 +76,74 @@ test("normal load merges consecutive activity immediately on the next flush and 
   assert.equal(f.writes.length, 1, "first entry is already visible; a following entry does not create another card");
   t.mock.timers.tick(1); await new Promise(setImmediate);
   assert.equal(f.writes.length, 2); assert.equal(f.writes[1]!.id, "1");
-  assert.match(renderLegacyMessage(f.writes[1]!.spec), /Run:\nRun\nCalled:\nCalled/);
+  assert.match(renderLegacyMessage(f.writes[1]!.spec), /Earlier · Run ×1\nLatest · Called\nCalled/);
   f.busy(true);
   const third = await f.send(activity("Edited"));
   assert.match(third!.message_id, /^tg-activity:/); assert.equal(f.writes.length, 2);
   f.busy(false);
-  await f.send(activity("Hook"));
+  await f.send(notice("Hook"));
   await f.send(reply());
   assert.equal(f.writes[2]!.id, "1");
-  assert.match(renderLegacyMessage(f.writes[2]!.spec), /Run:\nRun\nCalled:\nCalled\nEdited:\nEdited\nHook:\nHook/);
-  assert.equal(f.writes[3]!.edit, false);
+  assert.equal(renderLegacyMessage(f.writes[2]!.spec), "Worklog · /project\nEarlier · Run ×1 · Called ×1\nLatest · Edited\nEdited");
+  assert.equal(f.writes[3]!.spec.activityLabel, "Hook");
+  assert.equal(f.writes[4]!.edit, false);
 });
 
-test("updates target their own logical entry without adding or summing different stages", async t => {
+test("updates replace the latest detail without counting edits or reviving older details", async t => {
   const f = fixture(t);
   const first = await f.send(activity("Run", "Run ×3 · Succeeded ×3"));
-  const second = await f.send(activity("Run", "Run ×2 · Succeeded ×2"));
-  await f.edit(second!.message_id, activity("Compact completed", "Elapsed 42s"));
+  const second = await f.send(activity("Called", "old call detail"));
+  await f.edit(second!.message_id, activity("Called", "latest call detail"));
   await f.edit(first!.message_id, activity("Run", "Run ×4 · Succeeded ×4"));
   assert.equal(f.writes.length, 1);
   await f.send(reply());
-  const text = renderLegacyMessage(f.writes[1]!.spec);
-  assert.match(text, /Run ×4 · Succeeded ×4/); assert.match(text, /Compact completed:\nElapsed 42s/);
-  assert.doesNotMatch(text, /Run ×2|Run ×6|Run ×7/);
+  assert.equal(renderLegacyMessage(f.writes[1]!.spec), "Worklog · /project\nEarlier · Run ×1\nLatest · Called\nlatest call detail");
+  assert.doesNotMatch(renderLegacyMessage(f.writes[1]!.spec), /Run ×4|old call detail/);
+  f.busy(false);
+  await f.edit(first!.message_id, activity("Run", "another old detail"));
+  assert.equal(f.writes.length, 3, "an invisible old detail change does not consume another API edit");
+});
+
+for (const busy of [false, true]) test(`workflow and status cards stay separate and chronological at ${busy ? "busy" : "normal"} load`, async t => {
+  const f = fixture(t, busy);
+  await f.send(activity("Run", "old command detail"));
+  await f.send(activity("Called", "current tool detail"));
+  const hook = await f.send(notice("Hook", "stop · Running"));
+  await f.send(notice("Rate limit", "weekly: 60% left"));
+  await f.edit(hook!.message_id, notice("Hook", "stop · Completed"));
+  await f.send(activity("Edited", "changed.ts (+8 -1)"));
+  await f.send(reply());
+  const cards = new Map(f.writes.map(write => [write.id, renderLegacyMessage(write.spec)]));
+  assert.equal(cards.size, 4);
+  assert.equal(cards.get("1"), "Worklog · /project\nEarlier · Run ×1\nLatest · Called\ncurrent tool detail");
+  assert.equal(cards.get("2"), "Status · /project\nHook:\nstop · Completed\nRate limit:\nweekly: 60% left");
+  assert.equal(cards.get("3"), "Edited · /project\nchanged.ts (+8 -1)");
+  assert.equal(cards.get("4"), "Codex · /project\nDone");
+});
+
+test("status rollover keeps every original notice instead of truncating a combined card", async t => {
+  const f = fixture(t);
+  const texts = Array.from({ length: 7 }, (_, i) => `notice ${i}: ${String(i).repeat(340)} END-${i}`);
+  for (const text of texts) await f.send(notice("Information", text));
+  await f.send(reply());
+  const cards = new Map(f.writes.map(write => [write.id, renderLegacyMessage(write.spec)]));
+  const content = [...cards.values()].join("\n");
+  for (const text of texts) {
+    assert.ok(content.includes(text));
+    assert.equal(content.split(text).length - 1, 1);
+  }
+  assert.doesNotMatch(content, /Earlier|Latest|…/);
+  assert.equal(cards.size, 5, "four bounded notice cards and the reply");
+});
+
+test("unknown activity retains details even when its title happens to look like a workflow type", async t => {
+  const f = fixture(t);
+  for (const text of ["first required notice", "second required notice"]) {
+    await f.send(createActivityMessage({ kind: "progress", titleLabel: "Run", session: { id: "session", directory: "/project" },
+      body: [{ type: "text", text }] }));
+  }
+  await f.send(reply());
+  assert.equal(renderLegacyMessage(f.writes[1]!.spec), "Status · /project\nRun:\nfirst required notice\nRun:\nsecond required notice");
 });
 
 for (const busy of [false, true]) test(`version reminders join preceding activity before Actions at ${busy ? "busy" : "normal"} load`, async t => {
@@ -111,13 +158,13 @@ for (const busy of [false, true]) test(`version reminders join preceding activit
   });
   t.after(() => notifier.stop());
   await notifier.checkNow();
-  await f.send(activity("Run", "Run ×2 · Succeeded ×2"));
+  await f.send(notice("Hook", "stop · Completed"));
   assert.equal(await notifier.deliverBeforeActions(session, session.telegramChatId, async () => true), true);
   assert.equal(f.writes.length, 1, "the version reminder does not send a separate card");
   await f.send(createMessage({ kind: "actions", session: { id: session.id, directory: session.pathKey },
     actions: [{ id: "go", label: "Go", callback: "go" }] }));
   assert.deepEqual(f.writes.map(write => [write.id, write.edit]), [["1", false], ["1", true], ["2", false]]);
-  assert.equal(renderLegacyMessage(f.writes[1]!.spec), "Worklog · /project\nRun:\nRun ×2 · Succeeded ×2\nCodex update available:\n0.173.0 → 0.174.0");
+  assert.equal(renderLegacyMessage(f.writes[1]!.spec), "Status · /project\nHook:\nstop · Completed\nCodex update available:\n0.173.0 → 0.174.0");
   assert.equal(f.writes[2]!.spec.kind, "actions");
   assert.equal(await notifier.deliverBeforeActions(session, session.telegramChatId, async () => true), false);
   assert.equal(f.writes.length, 3, "the release remains process-wide once-only after buffered acceptance");
@@ -136,7 +183,7 @@ for (const delay of [0, 60_000]) test(`restart freezes both physical and logical
   const logical = (await first.send("-1", activity("Called")))!.message_id;
   await first.boundary("-1");
   const frozen = cards.get(physical);
-  assert.match(frozen!, /Run:\nRun\nCalled:\nCalled/);
+  assert.match(frozen!, /Earlier · Run ×1\nLatest · Called\nCalled/);
   await first.stop();
   const resumed = make();
   t.after(() => resumed.stop());
@@ -147,7 +194,7 @@ for (const delay of [0, 60_000]) test(`restart freezes both physical and logical
   assert.notEqual(fresh, physical);
   await resumed.send("-1", activity("Edited"));
   await resumed.boundary("-1");
-  assert.match(cards.get(fresh)!, /Run:\nnew observation\nEdited:\nEdited/);
+  assert.match(cards.get(fresh)!, /Earlier · Run ×1\nLatest · Edited\nEdited/);
   assert.equal(cards.get(physical), frozen);
 });
 
@@ -156,14 +203,14 @@ test("a standalone interactive card can finish as activity in the same runtime",
   const working = reply();
   working.actions = [{ id: "interrupt", label: "Interrupt", callback: "interrupt" }];
   const sent = await f.send(working);
-  assert.equal(await f.edit(sent!.message_id, activity("Working done")), true);
+  assert.equal(await f.edit(sent!.message_id, notice("Working done")), true);
   assert.match(renderLegacyMessage(f.writes.at(-1)!.spec), /Working done/);
 });
 
 test("sequences cannot cross a reply, session, lease generation or topic", async t => {
   const f = fixture(t);
   await f.send(activity("Run")); await f.send(activity("Called")); await f.send(reply());
-  await f.send(activity("Edited")); await f.send(activity("Compact", "Compacting", "other-session"));
+  await f.send(activity("Edited")); await f.send(notice("Compact", "Compacting", "other-session"));
   f.renew(); await f.send(activity("Run", "new lease", "other-session"));
   await f.send(activity("Called"), "telegram:-1:20");
   assert.equal(f.writes.filter(w => !w.edit).length, 6);
@@ -172,10 +219,10 @@ test("sequences cannot cross a reply, session, lease generation or topic", async
 
 test("late edits still update the original card after a reply has closed it", async t => {
   const f = fixture(t);
-  await f.send(activity("Run")); const compact = await f.send(activity("Compact started"));
+  await f.send(activity("Run")); const compact = await f.send(notice("Compact started"));
   await f.send(reply()); f.busy(false);
-  await f.edit(compact!.message_id, activity("Compact completed", "Elapsed 1m 42s"));
-  assert.equal(f.writes.at(-1)!.id, "1"); assert.match(renderLegacyMessage(f.writes.at(-1)!.spec), /Run:\nRun/);
+  await f.edit(compact!.message_id, notice("Compact completed", "Elapsed 1m 42s"));
+  assert.equal(f.writes.at(-1)!.id, "2"); assert.doesNotMatch(renderLegacyMessage(f.writes.at(-1)!.spec), /Run:/);
   assert.match(renderLegacyMessage(f.writes.at(-1)!.spec), /Elapsed 1m 42s/);
 });
 
@@ -192,8 +239,8 @@ test("revoked and cancelled buffered entries never reach a later transport write
 
 test("an admission guard can retire its producer state after buffered acceptance", async t => {
   const f = fixture(t); let pending = true;
-  await f.send(activity("Run"));
-  const result = await f.send(activity("Rate limit", "weekly: 10% left"), undefined, { canSend: async () => pending });
+  await f.send(notice("Hook"));
+  const result = await f.send(notice("Rate limit", "weekly: 10% left"), undefined, { canSend: async () => pending });
   assert.ok(result); pending = false;
   await f.send(reply());
   assert.match(renderLegacyMessage(f.writes[1]!.spec), /weekly: 10% left/);
@@ -326,9 +373,9 @@ for (const initialWrites of [0, 12]) test(`production transport merges Bridge an
   setTelegramBudget(bot, budget);
   const transport = createTelegramMessageTransport(bot, text => text, bridge);
   t.after(async () => { await transport.stop(); await bridge.shutdown(); store.close(); });
-  const hook = activity("Hook", "stop · Completed", session.id);
+  const hook = notice("Hook", "stop · Completed", session.id);
   const first = await transport.sendMessageSpec(source, hook);
-  await transport.sendMessageSpec(source, activity("Rate limit", "weekly: 86% left", session.id));
+  await transport.sendMessageSpec(source, notice("Rate limit", "weekly: 86% left", session.id));
   const update = await transport.sendMessageSpec(source, createActivityMessage({ kind: "version-update",
     session: { id: session.codexThreadId, directory: session.pathKey }, body: [{ type: "text", text: "0.173.0 → 0.174.0" }] }));
   assert.equal(update!.deferred, true);
@@ -336,7 +383,7 @@ for (const initialWrites of [0, 12]) test(`production transport merges Bridge an
   await transport.sendMessageSpec(source, createMessage({ kind: "actions", session: { id: session.id, directory: session.pathKey },
     actions: [{ id: "go", label: "Go", callback: "go" }] }));
   assert.deepEqual(calls.map(call => call.operation), ["send", "edit", "send"]);
-  assert.match(calls[1]!.text, /Worklog · \/project<br>Hook:<br>stop · Completed<br>Rate limit:<br>weekly: 86% left<br>Codex update available:<br>0\.173\.0 → 0\.174\.0/);
+  assert.match(calls[1]!.text, /Status · \/project<br>Hook:<br>stop · Completed<br>Rate limit:<br>weekly: 86% left<br>Codex update available:<br>0\.173\.0 → 0\.174\.0/);
   store.requestSessionHandoff(session.id, "other", true);
   assert.equal(await transport.editMessageSpec(source, first!.message_id, hook), false);
   assert.equal(await transport.sendMessageSpec(source, hook), null);

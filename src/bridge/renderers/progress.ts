@@ -8,11 +8,12 @@ import { formatSessionMarker } from "../../shared/session-tag.js";
 import { formatActivityStatus } from "../../shared/activity-status.js";
 import type {
   ProgressFailureReason,
+  ProgressPhaseKind,
   ProgressPhaseMessageRecord,
   ProgressPhaseOperationGroup,
   ProgressPhaseState
 } from "../../shared/types.js";
-import { phaseTitle } from "../progress/lifecycle.js";
+import { phaseActivityGroup, phaseTitle } from "../progress/lifecycle.js";
 import { markdownToText } from "../../shared/markdown-text.js";
 
 export type ProgressRenderEvent = {
@@ -38,12 +39,14 @@ export function formatProgressMessageLines(input: {
 type ProgressMessageInput = {
   directory: string;
   event: ProgressRenderEvent;
+  phaseKind?: ProgressPhaseKind;
   // Opt in for active cards; history replay omits detailed inputs and diffs.
   includeLivePreview?: boolean;
 };
 
 export function createProgressMessageSpec(input: ProgressMessageInput): MessageSpec {
-  return buildProgressMessageSpec(input, createActivityMessage);
+  return { ...buildProgressMessageSpec(input, createActivityMessage),
+    activityGroup: phaseActivityGroup(input.phaseKind ?? input.event.activity?.kind ?? "system") };
 }
 
 export function createProgressHistoryMessageSpec(input: ProgressMessageInput): MessageSpec {
@@ -111,6 +114,7 @@ export function createProgressPhaseSummarySpec(input: {
   return createActivityMessage({
     kind: input.record.phaseKind !== "thinking" && (input.record.state === "failed" || input.record.state === "step_failed") ? "failed" : "progress",
     titleLabel: phaseTitle(input.record.phaseKind),
+    activityGroup: phaseActivityGroup(input.record.phaseKind),
     session: { id: input.record.sessionId, directory: input.directory },
     body: summaryLines(input.record).map((text) => ({ type: "text" as const, text }))
   });

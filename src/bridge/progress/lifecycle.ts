@@ -126,6 +126,10 @@ export function phaseTitle(kind: ProgressPhaseKind): string {
   }
 }
 
+export function phaseActivityGroup(kind: ProgressPhaseKind): "worklog" | "status" {
+  return ["run", "called", "edited", "explored", "viewed", "thinking"].includes(kind) ? "worklog" : "status";
+}
+
 export function opensNewPhase(
   active: ProgressPhaseMessageRecord | null,
   normalized: NormalizedPhaseEvent

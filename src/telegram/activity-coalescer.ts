@@ -2,7 +2,8 @@ import { randomUUID } from "node:crypto";
 import { KeyedQueue } from "../shared/keyed-queue.js";
 import { logger } from "../logging/logger.js";
 import { createActivityMessage } from "../bridge/messages/factory.js";
-import { truncateTemporaryMessageSpec } from "../bridge/messages/temporary.js";
+import { TEMPORARY_MESSAGE_BODY_MAX_LENGTH, truncateTemporaryMessageSpec } from "../bridge/messages/temporary.js";
+import { messageBodyPartText } from "../bridge/messages/content.js";
 import type { MessageSpec } from "../bridge/messages/types.js";
 import type { ActivityDeliveryContext, BridgeMessageOptions, BridgeSentMessage } from "../bridge/transport.js";
 import { classifyMessageEditError } from "../bridge/messages/edit-result.js";
@@ -13,7 +14,7 @@ const MAX_ENTRIES = 32;
 const MAX_TRACKED = 2048;
 type Entry = { id: string; spec: MessageSpec; canSend: () => Promise<boolean>; signal?: AbortSignal; batch: Batch };
 type Batch = { source: string; context: string; physicalId: string; entries: Entry[]; dirty: boolean;
-  unavailable: boolean; timer?: ReturnType<typeof setTimeout> };
+  group: "worklog" | "status"; rendered?: string; unavailable: boolean; timer?: ReturnType<typeof setTimeout> };
 type Dependencies = {
   delay: (physicalChatId: string) => number;
   captureContext?: (source: string, sessionId: string) => Promise<ActivityDeliveryContext | null>;
@@ -38,6 +39,13 @@ export class TelegramActivityCoalescer {
 
   private key(source: string, id: string): string { return `${source}:${id}`; }
   private delay(source: string): number { return this.deps.delay(parseTelegramAddress(source)!.chatId); }
+  private group(spec: MessageSpec): Batch["group"] { return spec.activityGroup ?? "status"; }
+  private fits(batch: Batch, spec: MessageSpec): boolean {
+    return batch.group === "worklog" || [...batch.entries.map(entry => entry.spec), spec]
+      .reduce((size, value) => size + Array.from(value.activityLabel ?? value.title).length + 2 +
+        value.body.reduce((sum, part) => sum + Array.from(messageBodyPartText(part)).length + 1, 0), 0)
+      <= TEMPORARY_MESSAGE_BODY_MAX_LENGTH;
+  }
   private options(options?: BridgeMessageOptions): BridgeMessageOptions {
     return { ...options, deliverySignal: options?.deliverySignal
       ? AbortSignal.any([this.stopping.signal, options.deliverySignal]) : this.stopping.signal };
@@ -59,7 +67,8 @@ export class TelegramActivityCoalescer {
         return this.deps.send(source, spec, { ...this.options(options), canSend: async () => false });
       }
       const previous = this.current.get(source);
-      if (previous && (!context || previous.context !== context.key || previous.entries.length >= MAX_ENTRIES)) {
+      if (previous && (!context || previous.context !== context.key || previous.group !== this.group(spec) ||
+          previous.entries.length >= MAX_ENTRIES || !this.fits(previous, spec))) {
         await this.flush(previous);
         this.current.delete(source);
       }
@@ -73,7 +82,8 @@ export class TelegramActivityCoalescer {
       }
       const sent = await this.deps.send(source, spec, this.options(options));
       if (sent && context) {
-        const created: Batch = { source, context: context.key, physicalId: sent.message_id, entries: [], dirty: false, unavailable: false };
+        const created: Batch = { source, context: context.key, physicalId: sent.message_id, entries: [], dirty: false,
+          group: this.group(spec), rendered: JSON.stringify(spec), unavailable: false };
         this.batches.add(created);
         this.current.set(source, created);
         this.remember({ id: sent.message_id, spec, canSend: context.canSend, signal: options?.deliverySignal, batch: created });
@@ -90,20 +100,21 @@ export class TelegramActivityCoalescer {
       if (this.stopping.signal.aborted || options?.deliverySignal?.aborted || await options?.canSend?.() === false) return false;
       if (this.removed.has(this.key(source, id))) return false;
       const entry = this.entries.get(this.key(source, id));
-      if (entry && (spec.presentation !== "activity" || spec.actions.length)) {
+      if (entry && (spec.presentation !== "activity" || spec.actions.length || this.group(spec) !== entry.batch.group)) {
         if (entry.signal?.aborted || !await entry.canSend()) return false;
         const batch = entry.batch;
         await this.flush(batch);
         if (this.current.get(source) === batch) this.current.delete(source);
         if (batch.entries.length === 1) {
           const result = await this.deps.edit(source, batch.physicalId, spec, this.options(options));
-          if (result) { entry.spec = spec; batch.dirty = false; }
+          if (result) { entry.spec = spec; batch.group = this.group(spec); batch.rendered = JSON.stringify(spec); batch.dirty = false; }
           return result;
         }
         // A critical replacement cannot turn an entire shared card into one entry.
         const sent = await this.deps.send(source, spec, this.options(options));
         if (!sent) return false;
-        const separate: Batch = { source, context: batch.context, physicalId: sent.message_id, entries: [], dirty: false, unavailable: false };
+        const separate: Batch = { source, context: batch.context, physicalId: sent.message_id, entries: [], dirty: false,
+          group: this.group(spec), rendered: JSON.stringify(spec), unavailable: false };
         this.batches.add(separate);
         batch.entries.splice(batch.entries.indexOf(entry), 1);
         this.remember({ ...entry, spec, batch: separate });
@@ -211,22 +222,38 @@ export class TelegramActivityCoalescer {
     for (const entry of batch.entries) if (await eligible(entry)) entries.push(entry);
     if (!entries.length) { batch.dirty = false; return true; }
     const first = entries[0]!.spec;
-    const spec = entries.length === 1 ? first : truncateTemporaryMessageSpec(createActivityMessage({
-      kind: "progress", titleLabel: "Worklog", session: first.session!,
-      body: entries.flatMap(entry => [{ type: "heading" as const, text: `${entry.spec.activityLabel ?? entry.spec.title}:` }, ...entry.spec.body])
-    }));
+    let spec = first;
+    if (entries.length > 1) {
+      const latest = entries.at(-1)!.spec;
+      const counts = new Map<string, number>();
+      if (batch.group === "worklog") for (const entry of entries.slice(0, -1)) {
+        const label = entry.spec.activityLabel ?? entry.spec.title;
+        counts.set(label, (counts.get(label) ?? 0) + 1);
+      }
+      spec = createActivityMessage({
+        kind: "progress", titleLabel: batch.group === "worklog" ? "Worklog" : "Status", session: first.session!,
+        activityGroup: batch.group,
+        body: batch.group === "worklog" ? [
+          { type: "text", text: `Earlier · ${[...counts].map(([label, count]) => `${label} ×${count}`).join(" · ")}` },
+          { type: "heading", text: `Latest · ${latest.activityLabel ?? latest.title}` }, ...latest.body
+        ] : entries.flatMap(entry => [{ type: "heading" as const, text: `${entry.spec.activityLabel ?? entry.spec.title}:` }, ...entry.spec.body])
+      });
+      if (batch.group === "worklog") spec = truncateTemporaryMessageSpec(spec);
+    }
+    const rendered = JSON.stringify(spec);
+    if (rendered === batch.rendered) { batch.dirty = false; return true; }
     const canSend = async () => (await Promise.all(entries.map(eligible))).every(Boolean);
     try {
       const result = await this.deps.edit(batch.source, batch.physicalId, spec, {
         disable_notification: true, deliverySignal: this.stopping.signal, canSend
       });
-      if (result) { batch.dirty = false; return true; }
+      if (result) { batch.rendered = rendered; batch.dirty = false; return true; }
       if (await canSend()) batch.unavailable = true;
       else batch.dirty = false;
       return false;
     } catch (error) {
       const result = classifyMessageEditError(error);
-      if (result === "synced") { batch.dirty = false; return true; }
+      if (result === "synced") { batch.rendered = rendered; batch.dirty = false; return true; }
       if (result === "retryable") this.schedule(batch, true);
       else batch.unavailable = true;
       logger.warn("telegram.activity.edit_failed", { sourceId: batch.source, result });

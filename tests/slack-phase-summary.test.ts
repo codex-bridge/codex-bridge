@@ -94,6 +94,15 @@ test("Slack phase summaries keep titles, ordered details and failures in subdued
   }
 });
 
+test("normalized phase semantics distinguish compressible work from preserved notices", () => {
+  for (const phaseKind of ["run", "called", "edited", "explored", "viewed", "thinking"] as const) {
+    assert.equal(summary({ phaseKind }).activityGroup, "worklog", phaseKind);
+  }
+  for (const phaseKind of ["hook", "waiting", "review", "plan", "system", "other"] as const) {
+    assert.equal(summary({ phaseKind }).activityGroup, "status", phaseKind);
+  }
+});
+
 test("Slack context preserves literal punctuation, newlines and Unicode within text limits", () => {
   const spec = { ...summary(), title: "Edited · /workspace/<project>&_*",
     body: [{ type: "text" as const, text: "file_*<&>.md (+8 -1)\n" + "🧪".repeat(6_500) }] };
