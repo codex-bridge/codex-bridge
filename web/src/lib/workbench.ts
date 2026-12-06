@@ -552,15 +552,43 @@ export class WorkbenchController {
   }
   async actMessage(action: WebActionSpec): Promise<void> {
     switch (action.execution.type) {
-      case "send-text": {
+      case "send-text":
+      case "dismiss-question": {
         const reply = action.execution.reply;
         if (reply && (reply.threadId !== this.state.selected || !(this.state.timelines[reply.threadId] ?? [])
           .some(item => item.origin === "live" && item.message.actions.includes(action)))) return;
-        await this.sendText(action.execution.text, false, [], reply?.token);
+        if (action.execution.type === "dismiss-question") await this.dismissQuestion(action.execution.reply);
+        else await this.sendText(action.execution.text, false, [], reply?.token);
         break;
       }
       case "session-tool": await this.runSessionTool(action.execution.tool, action.execution.full);
     }
+  }
+  private removeQuestionActions(threadId: string, questionId: string): void {
+    this.timeline(threadId, (this.state.timelines[threadId] ?? []).map(item => ({ ...item, message: { ...item.message,
+      actions: item.message.actions.filter(action => !("reply" in action.execution) ||
+        action.execution.reply?.questionId !== questionId) } })));
+  }
+  private async dismissQuestion(reply: Extract<WebActionSpec["execution"], { type: "dismiss-question" }>["reply"]): Promise<void> {
+    const grant = this.grant, generation = this.generation, entry = selectedEntry(this.state);
+    if (!grant || !entry || !canInteract(this.state)) return;
+    const operation = this.beginOperation({ kind: "send", threadId: entry.threadId });
+    if (!operation) return;
+    try {
+      // The existing endpoint resolves the opaque token; this label is never routed to Codex.
+      const receipt = await this.mutation(signal => this.api.send(grant, entry.threadId, "Cancel this choice",
+        createClientId(), entry.ownership!.version, [], signal, reply.token));
+      if (!this.valid(grant, generation)) return;
+      if (receipt.accepted) this.removeQuestionActions(entry.threadId, reply.questionId);
+      else if (this.sameSelection(entry)) this.update({ feedback: { source: "operation", surface: "conversation", tone: "error",
+        threadId: entry.threadId, message: "Bridge did not dismiss this choice." } });
+    } catch (error) {
+      if (this.valid(grant, generation)) {
+        if (this.sameSelection(entry)) this.update({ feedback: { source: "operation", surface: "conversation", tone: "error",
+          threadId: entry.threadId, message: error instanceof Error ? error.message : "The choice could not be dismissed." } });
+        this.handlePermission(error);
+      }
+    } finally { this.finishOperation(operation); }
   }
   async runSessionTool(tool: SessionTool, full?: boolean): Promise<void> {
     const grant = this.grant, generation = this.generation, entry = selectedEntry(this.state);
@@ -670,9 +698,7 @@ export class WorkbenchController {
       const selected = items.flatMap(item => item.message.actions).find(action =>
         action.execution.type === "send-text" && action.execution.reply?.token === replyToken);
       const questionId = selected?.execution.type === "send-text" ? selected.execution.reply?.questionId : undefined;
-      if (questionId) this.timeline(entry.threadId, items.map(item => ({ ...item, message: { ...item.message,
-        actions: item.message.actions.filter(action => action.execution.type !== "send-text" ||
-          action.execution.reply?.questionId !== questionId) } })));
+      if (questionId) this.removeQuestionActions(entry.threadId, questionId);
     }
     const localId = `local-${requestId}`;
     const visibleText = [text.trim(), attachments.length ? `Images: ${attachments.map((file) => file.name).join(", ")}` : ""]

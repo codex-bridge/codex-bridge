@@ -10,7 +10,7 @@ export function MessageActions({ actions, enabled, busy, onAction }: {
   if (!actions.length) return null;
   const groups = new Map<string, { label?: string; actions: WebActionSpec[] }>();
   for (const action of actions) {
-    const reply = action.execution.type === "send-text" ? action.execution.reply : undefined;
+    const reply = "reply" in action.execution ? action.execution.reply : undefined;
     const key = reply?.questionId ?? action.group ?? "";
     const group = groups.get(key) ?? { label: action.group, actions: [] };
     group.actions.push(action); groups.set(key, group);

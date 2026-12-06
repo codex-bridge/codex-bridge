@@ -2,11 +2,12 @@ import { randomBytes } from "node:crypto";
 import type { SessionRecord, TranscriptMessage } from "../../shared/types.js";
 import { assistantPresentation } from "../../shared/assistant-questions.js";
 import { createAsyncQuestionReply } from "../../codex/user-message.js";
-import { userTextAction } from "../messages/actions.js";
+import { messageAction } from "../messages/actions.js";
 import type { ActionSpec } from "../messages/types.js";
 
 type Reply = { sessionId: string; threadId: string; sourceId: string; leaseVersion: number | undefined;
-  group: Set<string> } & ReturnType<typeof createAsyncQuestionReply>;
+  group: Set<string> } & ({ kind: "answer" } & ReturnType<typeof createAsyncQuestionReply> |
+    { kind: "dismiss"; text?: never; inputParts?: never });
 
 export function parseAssistantReplyCallback(value: string): string | null {
   return /^reply:([A-Za-z0-9_-]{16})$/.exec(value)?.[1] ?? null;
@@ -36,19 +37,22 @@ export class AssistantReplyService {
     const actions = questions.flatMap((question, questionIndex) => {
       const group = new Set<string>();
       const questionId = randomBytes(12).toString("base64url");
-      const create = (label: string, text: string, sameRowAsPrevious = false): ActionSpec => {
-        const reply = createAsyncQuestionReply(message.sourceItemId!, questionIndex, question.title, text);
+      const create = (label: string, text?: string, sameRowAsPrevious = false): ActionSpec => {
+        const reply = text === undefined ? { kind: "dismiss" as const }
+          : { kind: "answer" as const, ...createAsyncQuestionReply(message.sourceItemId!, questionIndex, question.title, text) };
         const token = randomBytes(12).toString("base64url");
         tokens.add(token); group.add(token);
         this.replies.set(token, { sessionId: session.id, threadId: session.codexThreadId,
           sourceId: session.telegramChatId, leaseVersion: this.readLeaseVersion(session.id), ...reply, group });
-        return { ...userTextAction(`reply-${token}`, label, `reply:${token}`, reply.text, question.title),
-          execution: { type: "send-text" as const, text: reply.text, reply: { threadId: session.codexThreadId, token, questionId } },
+        const reference = { threadId: session.codexThreadId, token, questionId };
+        return { ...messageAction(`reply-${token}`, label, `reply:${token}`, question.title),
+          execution: reply.kind === "dismiss" ? { type: "dismiss-question", reply: reference }
+            : { type: "send-text", text: reply.text, reply: reference },
           ...(sameRowAsPrevious ? { sameRowAsPrevious: true } : {}) };
       };
       return [
         ...(question.options ?? []).map((text, index) => create(text, text, index > 0)),
-        create("Cancel this choice", `Cancel this choice for question ${questionIndex + 1}: ${JSON.stringify(question.title)}.\nNo option is selected or approved. This cancels only this choice, not the overall task.`)
+        create("Cancel this choice")
       ];
     });
     this.messages.set(key, tokens);

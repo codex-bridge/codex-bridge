@@ -49,12 +49,15 @@ export type MessageBodyPart =
   | { type: "field"; label: string; value: string }
   | { type: "heading"; text: string };
 
+export type AssistantReplyReference = { threadId: string; token: string; questionId: string };
+
 export type ActionSpec = {
   id: string;
   label: string;
   callback: string;
   execution?:
-    | { type: "send-text"; text: string; reply?: { threadId: string; token: string; questionId: string } }
+    | { type: "send-text"; text: string; reply?: AssistantReplyReference }
+    | { type: "dismiss-question"; reply: AssistantReplyReference }
     | { type: "session-tool"; tool: "help" | "status" | "compact" | "interrupt"; full?: boolean };
   style?: "default" | "primary" | "danger";
   group?: string;

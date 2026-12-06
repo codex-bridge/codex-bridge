@@ -704,13 +704,15 @@ test("cancelling an asynchronous choice removes only that question's controls an
   const option = (label: string, token: string, questionId: string, text = label) => ({ id: token, label,
     execution: { type: "send-text" as const, text, reply: { threadId: "a", token, questionId } } });
   const actions = [option("Yes", "aaaaaaaaaaaaaaaa", "first"),
-    option("Cancel this choice", "bbbbbbbbbbbbbbbb", "first", "Cancel only this question."),
+    { id: "cancel", label: "Cancel this choice", execution: { type: "dismiss-question" as const,
+      reply: { threadId: "a", token: "bbbbbbbbbbbbbbbb", questionId: "first" } } },
     option("Next", "cccccccccccccccc", "second")];
   f.event({ name: "message", data: { operation: "send", messageId: "cancel-question", threadId: "a", sessionId: "session-a", leaseVersion: 1,
     message: { title: "Codex", kind: "codex", body: [{ type: "markdown", text: "Proceed?" }], actions } } });
   await f.controller.actMessage(actions[1]!);
   await f.controller.actMessage(actions[0]!);
-  assert.deepEqual(sent, ["Cancel only this question."]);
+  assert.deepEqual(sent, ["Cancel this choice"], "only the Bridge token endpoint is called");
+  assert.ok(!f.controller.getSnapshot().timelines.a!.some(item => item.origin === "local"), "cancellation adds no user bubble");
   assert.equal(f.controller.getSnapshot().drafts.a, "keep my unfinished reply");
   assert.deepEqual(f.controller.getSnapshot().timelines.a!.find(item => item.id === "cancel-question")!.message.actions, [actions[2]]);
 });

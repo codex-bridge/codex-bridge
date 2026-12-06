@@ -215,6 +215,11 @@ export class LocalWebBridgeApi implements WebBridgeApi {
     if (input.replyToken) {
       if (!this.conversation.assistantReplies || input.attachments?.length) throw new AssistantReplyError();
       const reply = this.conversation.assistantReplies.resolve(input.replyToken, access.session.id, WEB_SOURCE_ID);
+      if (reply.kind === "dismiss") {
+        access.assertCurrent();
+        this.conversation.assistantReplies.consume(input.replyToken, access.session.id, WEB_SOURCE_ID);
+        return { accepted: true, requestId: input.requestId };
+      }
       input = { ...input, text: reply.text };
       replyParts = reply.inputParts;
     }

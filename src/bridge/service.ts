@@ -1464,6 +1464,11 @@ export class BridgeService {
       if (!session) throw new Error("Choose the original session before replying to this question.");
       const reply = this.assistantReplies.resolve(token, session.id, chatId);
       const access = await new SessionAccessService(this.store).requireOwned(reply.threadId, chatId, reply.leaseVersion, () => {});
+      if (reply.kind === "dismiss") {
+        access.assertCurrent();
+        this.assistantReplies.consume(token, session.id, chatId);
+        return { routed: true }; // Handled locally; no Codex input or transcript entry.
+      }
       const input = { telegramChatId: chatId, telegramMessageId: `assistant-reply:${token}`, text: reply.text, inputParts: reply.inputParts };
       const preflight = await this.incomingPreflightService.run(input);
       if (preflight.kind === "response") return preflight.response;

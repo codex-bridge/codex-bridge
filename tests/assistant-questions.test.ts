@@ -18,6 +18,7 @@ import { createAsyncQuestionReply, extractUserMessageText } from "../src/codex/u
 import { handleSlackTurnWorkflow } from "../src/slack/interactions/turn-workflow.js";
 import { handleTelegramTurnWorkflow } from "../src/telegram/interactions/turn-workflow.js";
 import type { MessageSpec } from "../src/bridge/messages/types.js";
+import { BridgeService } from "../src/bridge/service.js";
 
 const questions = [{ title: "Choose direction", options: ["Go", "Next"] },
   { title: "Choose tone", options: ["Brief", "Detailed"] }, { title: "Any notes?", options: null }];
@@ -99,11 +100,11 @@ test("cancelling one asynchronous question invalidates its choices and keeps oth
   assert.equal(cancellations.length, 3, "free-text questions can also be cancelled");
   const cancel = cancellations[0]!;
   const token = parseAssistantReplyCallback(cancel.callback)!;
-  const linked = JSON.parse(replies.resolve(token, session.id, "chat").inputParts[0]!.text.split("\n")[1]!)[0];
-  assert.equal(linked.questionItemId, '["request_user_input_async","question-call",0]');
-  assert.equal(linked.question, "Choose direction");
-  assert.equal(replies.resolve(token, session.id, "chat").text,
-    'Question: Choose direction\nAnswer: Cancel this choice for question 1: "Choose direction".\nNo option is selected or approved. This cancels only this choice, not the overall task.');
+  const reply = replies.resolve(token, session.id, "chat");
+  assert.equal(reply.kind, "dismiss");
+  assert.equal(reply.text, undefined);
+  assert.equal(reply.inputParts, undefined);
+  assert.equal(cancel.execution?.type, "dismiss-question");
   assert.ok(Buffer.byteLength(cancel.callback) <= 64);
   assert.equal(cancel.sameRowAsPrevious, undefined, "cancellation has its own Telegram row");
   assert.equal(cancel.style, undefined, "a skipped choice is not a task interruption");
@@ -113,11 +114,29 @@ test("cancelling one asynchronous question invalidates its choices and keeps oth
     assert.throws(() => replies.resolve(parseAssistantReplyCallback(action.callback)!, session.id, "chat"));
   }
   assert.equal(replies.resolve(parseAssistantReplyCallback(actions.find(action => action.label === "Brief")!.callback)!, session.id, "chat").text, "Question: Choose tone\nAnswer: Brief");
-  assert.match(replies.resolve(parseAssistantReplyCallback(cancellations[2]!.callback)!, session.id, "chat").text, /question 3: "Any notes\?"/);
+  assert.equal(replies.resolve(parseAssistantReplyCallback(cancellations[2]!.callback)!, session.id, "chat").kind, "dismiss");
   const renewed = replies.createActions(session, { role: "assistant", ...extractAssistantMessage(item)! });
   const stale = parseAssistantReplyCallback(renewed.find(action => action.label === "Cancel this choice")!.callback)!;
   replies.clear();
   assert.throws(() => replies.resolve(stale, session.id, "chat"));
+});
+
+for (const source of ["123", "slack:T:C:1"]) test(`local dismissal in ${source} never enters Codex routing`, async t => {
+  const store = new BridgeStore(":memory:"); t.after(() => store.close());
+  const session = await store.upsertDiscoveredSession({ telegramChatId: source, codexThreadId: "t", pathKey: "/work" });
+  await store.setActiveSession(source, session.id);
+  store.claimSession(session.id, source);
+  const replies = new AssistantReplyService(id => store.getSessionLease(id)?.version);
+  const actions = replies.createActions(session, { role: "assistant", ...extractAssistantMessage(item)! });
+  const token = parseAssistantReplyCallback(actions.find(action => action.label === "Cancel this choice")!.callback)!;
+  const before = await store.listRecentMessages(session.id, 10);
+  const service = { store, assistantReplies: replies, ensureChatAllowed: async () => {}, getSessionDirectory: () => "/work",
+    get incomingPreflightService() { assert.fail("local dismissal must bypass runtime preflight"); },
+    get incomingTurnService() { assert.fail("local dismissal must never route a turn"); } };
+  assert.deepEqual(await BridgeService.prototype.replyToAssistantOption.call(service as never, source, token), { routed: true });
+  assert.deepEqual(await store.listRecentMessages(session.id, 10), before);
+  assert.equal(replies.resolve(parseAssistantReplyCallback(actions.find(action => action.label === "Brief")!.callback)!, session.id, source).kind, "answer");
+  assert.equal((await BridgeService.prototype.replyToAssistantOption.call(service as never, source, token)).routed, false);
 });
 
 test("three renderers share choice text and grouping while history and cache remain non-interactive", async (t) => {
