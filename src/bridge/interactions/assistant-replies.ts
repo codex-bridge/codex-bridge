@@ -1,11 +1,12 @@
 import { randomBytes } from "node:crypto";
 import type { SessionRecord, TranscriptMessage } from "../../shared/types.js";
 import { assistantPresentation } from "../../shared/assistant-questions.js";
+import { createAsyncQuestionReply } from "../../codex/user-message.js";
 import { userTextAction } from "../messages/actions.js";
 import type { ActionSpec } from "../messages/types.js";
 
 type Reply = { sessionId: string; threadId: string; sourceId: string; leaseVersion: number | undefined;
-  text: string; group: Set<string> };
+  group: Set<string> } & ReturnType<typeof createAsyncQuestionReply>;
 
 export function parseAssistantReplyCallback(value: string): string | null {
   return /^reply:([A-Za-z0-9_-]{16})$/.exec(value)?.[1] ?? null;
@@ -36,12 +37,13 @@ export class AssistantReplyService {
       const group = new Set<string>();
       const questionId = randomBytes(12).toString("base64url");
       const create = (label: string, text: string, sameRowAsPrevious = false): ActionSpec => {
+        const reply = createAsyncQuestionReply(message.sourceItemId!, questionIndex, question.title, text);
         const token = randomBytes(12).toString("base64url");
         tokens.add(token); group.add(token);
         this.replies.set(token, { sessionId: session.id, threadId: session.codexThreadId,
-          sourceId: session.telegramChatId, leaseVersion: this.readLeaseVersion(session.id), text, group });
-        return { ...userTextAction(`reply-${token}`, label, `reply:${token}`, text, question.title),
-          execution: { type: "send-text" as const, text, reply: { threadId: session.codexThreadId, token, questionId } },
+          sourceId: session.telegramChatId, leaseVersion: this.readLeaseVersion(session.id), ...reply, group });
+        return { ...userTextAction(`reply-${token}`, label, `reply:${token}`, reply.text, question.title),
+          execution: { type: "send-text" as const, text: reply.text, reply: { threadId: session.codexThreadId, token, questionId } },
           ...(sameRowAsPrevious ? { sameRowAsPrevious: true } : {}) };
       };
       return [

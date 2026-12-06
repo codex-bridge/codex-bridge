@@ -75,7 +75,9 @@ test("Web options use the authoritative choice once and work as normal text whil
   const token = parseAssistantReplyCallback(actions[0]!.callback)!;
   f.active.set("history-thread", "running");
   const result = await f.api.sendText({ threadId: "history-thread", requestId: "reply", text: "tampered", replyToken: token }, () => {});
-  assert.equal(result.accepted, true); assert.deepEqual(f.calls, ["steer:Go"]);
+  assert.equal(result.accepted, true); assert.deepEqual(f.calls, ["steer:Question: Which next?\nAnswer: Go"]);
+  const linked = JSON.parse((f.inputParts[0]![0] as { text: string }).text.split("\n")[1]!);
+  assert.deepEqual(linked, [{ questionItemId: '["request_user_input_async","choice",0]', question: "Which next?", answer: "Go" }]);
   await assert.rejects(f.api.sendText({ threadId: "history-thread", requestId: "again", text: "Go", replyToken: token }, () => {}), /no longer available/);
   const other = parseAssistantReplyCallback(actions[1]!.callback)!;
   await assert.rejects(f.api.sendText({ threadId: "history-thread", requestId: "other", text: "Next", replyToken: other }, () => {}), /no longer available/);
@@ -93,8 +95,12 @@ for (const running of [false, true]) test(`cancelling an async choice sends ordi
   if (running) f.active.set("history-thread", "running");
   const result = await f.api.sendText({ threadId: "history-thread", requestId: "cancel", text: "Yes", replyToken: token }, () => {});
   assert.equal(result.accepted, true);
-  assert.deepEqual(f.calls, [running ? 'steer:Cancel this choice for question 1: "Proceed?".\nNo option is selected or approved. This cancels only this choice, not the overall task.'
-    : 'start:Cancel this choice for question 1: "Proceed?".\nNo option is selected or approved. This cancels only this choice, not the overall task.']);
+  const linked = JSON.parse((f.inputParts[0]![0] as { text: string }).text.split("\n")[1]!)[0];
+  assert.equal(linked.questionItemId, '["request_user_input_async","cancel-question",0]');
+  assert.equal(linked.question, "Proceed?");
+  assert.ok(linked.answer.startsWith("Cancel this choice"));
+  assert.deepEqual(f.calls, [running ? 'steer:Question: Proceed?\nAnswer: Cancel this choice for question 1: "Proceed?".\nNo option is selected or approved. This cancels only this choice, not the overall task.'
+    : 'start:Question: Proceed?\nAnswer: Cancel this choice for question 1: "Proceed?".\nNo option is selected or approved. This cancels only this choice, not the overall task.']);
   for (const action of actions) {
     await assert.rejects(f.api.sendText({ threadId: "history-thread", requestId: `again-${action.id}`, text: "Yes",
       replyToken: parseAssistantReplyCallback(action.callback)! }, () => {}), /no longer available/);

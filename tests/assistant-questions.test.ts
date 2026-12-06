@@ -14,6 +14,7 @@ import { CodexAppServerClient } from "../src/codex/client.js";
 import { NotificationMessageService } from "../src/bridge/notifications/messages.js";
 import { BridgeMessageOperations } from "../src/bridge/messages/operations.js";
 import { extractCompletedAgentMessage } from "../src/codex/notification-events.js";
+import { createAsyncQuestionReply, extractUserMessageText } from "../src/codex/user-message.js";
 import { handleSlackTurnWorkflow } from "../src/slack/interactions/turn-workflow.js";
 import { handleTelegramTurnWorkflow } from "../src/telegram/interactions/turn-workflow.js";
 import type { MessageSpec } from "../src/bridge/messages/types.js";
@@ -22,6 +23,19 @@ const questions = [{ title: "Choose direction", options: ["Go", "Next"] },
   { title: "Choose tone", options: ["Brief", "Detailed"] }, { title: "Any notes?", options: null }];
 const item = { id: "question-call", type: "agentMessage", delivery: "async", phase: "final_answer",
   text: "Choose direction\n- Go\n- Next\n\nChoose tone\n- Brief\n- Detailed\n\nAny notes?", questions };
+
+test("async reply encoding matches the native App identity and keeps the wire envelope out of visible text", () => {
+  const reply = createAsyncQuestionReply('call-"native"', 1, 'Continue "this"?\nChoose a scope.', 'A\nB <&>');
+  const wire = reply.inputParts[0]!.text;
+  assert.ok(wire.startsWith("<send_user_message_question_reply>\n"));
+  assert.ok(wire.endsWith("\n</send_user_message_question_reply>"));
+  const values = JSON.parse(wire.split("\n")[1]!);
+  assert.deepEqual(values, [{ questionItemId: '["request_user_input_async","call-\\"native\\"",1]',
+    question: 'Continue "this"?\nChoose a scope.', answer: 'A\nB <&>' }]);
+  assert.equal(reply.text, 'Question: Continue "this"?\nChoose a scope.\nAnswer: A\nB <&>');
+  assert.equal(extractUserMessageText({ content: reply.inputParts }), reply.text);
+  assert.ok(!reply.text.includes("questionItemId"));
+});
 
 test("asynchronous questions keep order and free text across live, full, paginated and legacy history", async () => {
   const live = extractAssistantMessage(item)!;
@@ -60,18 +74,18 @@ test("short callbacks preserve full labels, bind session ownership and consume o
     ["Go", "Next", "Cancel this choice", "Brief", "Detailed", "Cancel this choice", "Cancel this choice"]);
   const token = parseAssistantReplyCallback(actions[0]!.callback)!;
   assert.equal(token.length, 16);
-  assert.equal(replies.resolve(token, session.id, "chat").text, "Go");
+  assert.equal(replies.resolve(token, session.id, "chat").text, "Question: Choose direction\nAnswer: Go");
   assert.throws(() => replies.resolve(token, "other-session", "chat"));
   assert.throws(() => replies.resolve(token, session.id, "another-chat"));
   version++; assert.throws(() => replies.resolve(token, session.id, "chat")); version--;
   replies.consume(token, session.id, "chat");
   for (const action of actions.slice(0, 3)) assert.throws(() => replies.resolve(parseAssistantReplyCallback(action.callback)!, session.id, "chat"));
-  assert.equal(replies.resolve(parseAssistantReplyCallback(actions.find(action => action.label === "Brief")!.callback)!, session.id, "chat").text, "Brief");
+  assert.equal(replies.resolve(parseAssistantReplyCallback(actions.find(action => action.label === "Brief")!.callback)!, session.id, "chat").text, "Question: Choose tone\nAnswer: Brief");
   const long = "A long choice 😀 ".repeat(100);
   const longActions = replies.createActions(session, { role: "assistant", ...extractAssistantMessage({ ...item,
     questions: [{ title: "Long choice", options: [long] }] })! });
   assert.ok(Buffer.byteLength(longActions[0]!.callback) < 64);
-  assert.equal(replies.resolve(parseAssistantReplyCallback(longActions[0]!.callback)!, session.id, "chat").text, long);
+  assert.equal(replies.resolve(parseAssistantReplyCallback(longActions[0]!.callback)!, session.id, "chat").text, `Question: Long choice\nAnswer: ${long}`);
   replies.createActions(session, { role: "assistant", sourceItemId: item.id, text: "Blocked" });
   assert.throws(() => replies.resolve(parseAssistantReplyCallback(longActions[0]!.callback)!, session.id, "chat"));
 });
@@ -85,8 +99,11 @@ test("cancelling one asynchronous question invalidates its choices and keeps oth
   assert.equal(cancellations.length, 3, "free-text questions can also be cancelled");
   const cancel = cancellations[0]!;
   const token = parseAssistantReplyCallback(cancel.callback)!;
+  const linked = JSON.parse(replies.resolve(token, session.id, "chat").inputParts[0]!.text.split("\n")[1]!)[0];
+  assert.equal(linked.questionItemId, '["request_user_input_async","question-call",0]');
+  assert.equal(linked.question, "Choose direction");
   assert.equal(replies.resolve(token, session.id, "chat").text,
-    'Cancel this choice for question 1: "Choose direction".\nNo option is selected or approved. This cancels only this choice, not the overall task.');
+    'Question: Choose direction\nAnswer: Cancel this choice for question 1: "Choose direction".\nNo option is selected or approved. This cancels only this choice, not the overall task.');
   assert.ok(Buffer.byteLength(cancel.callback) <= 64);
   assert.equal(cancel.sameRowAsPrevious, undefined, "cancellation has its own Telegram row");
   assert.equal(cancel.style, undefined, "a skipped choice is not a task interruption");
@@ -95,7 +112,7 @@ test("cancelling one asynchronous question invalidates its choices and keeps oth
   for (const action of actions.filter(action => action.group === "Choose direction")) {
     assert.throws(() => replies.resolve(parseAssistantReplyCallback(action.callback)!, session.id, "chat"));
   }
-  assert.equal(replies.resolve(parseAssistantReplyCallback(actions.find(action => action.label === "Brief")!.callback)!, session.id, "chat").text, "Brief");
+  assert.equal(replies.resolve(parseAssistantReplyCallback(actions.find(action => action.label === "Brief")!.callback)!, session.id, "chat").text, "Question: Choose tone\nAnswer: Brief");
   assert.match(replies.resolve(parseAssistantReplyCallback(cancellations[2]!.callback)!, session.id, "chat").text, /question 3: "Any notes\?"/);
   const renewed = replies.createActions(session, { role: "assistant", ...extractAssistantMessage(item)! });
   const stale = parseAssistantReplyCallback(renewed.find(action => action.label === "Cancel this choice")!.callback)!;
@@ -141,11 +158,11 @@ test("choices survive explicit owner-turn transitions, but handoffs and disconne
   let actions = create();
   const first = parseAssistantReplyCallback(actions[0]!.callback)!, second = parseAssistantReplyCallback(actions.find(action => action.label === "Brief")!.callback)!;
   assert.equal(replies.preserveForTurnTransition(session.id, () => store.setSessionOwnerTurn(session.id, "123", "turn")), true);
-  assert.equal(replies.resolve(first, session.id, "123").text, "Go");
+  assert.equal(replies.resolve(first, session.id, "123").text, "Question: Choose direction\nAnswer: Go");
   assert.equal(replies.preserveForTurnTransition(session.id, () => store.clearSessionOwnerTurn(session.id, "turn")), true);
   replies.consume(first, session.id, "123");
   assert.equal(replies.preserveForTurnTransition(session.id, () => store.setSessionOwnerTurn(session.id, "123", "reply-turn")), true);
-  assert.equal(replies.resolve(second, session.id, "123").text, "Brief", "another question remains answerable in the next turn");
+  assert.equal(replies.resolve(second, session.id, "123").text, "Question: Choose tone\nAnswer: Brief", "another question remains answerable in the next turn");
   replies.preserveForTurnTransition(session.id, () => store.clearSessionOwnerTurn(session.id, "reply-turn"));
   store.requestSessionHandoff(session.id, "slack:T:C:1", true);
   store.requestSessionHandoff(session.id, "123", true);

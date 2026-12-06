@@ -1,6 +1,15 @@
 import { asRecord, extractMessageText, firstString } from "./protocol-utils.js";
 import { parseAppFileNotice } from "../shared/user-file-notice.js";
 
+/** Match the App's async-question identity and reply envelope; keep wire IDs out of display text. */
+export function createAsyncQuestionReply(messageId: string, questionIndex: number, question: string, answer: string): {
+  text: string; inputParts: Array<{ type: "text"; text: string }>;
+} {
+  const reply = { questionItemId: JSON.stringify(["request_user_input_async", messageId, questionIndex]), question, answer };
+  const inputText = `<send_user_message_question_reply>\n${JSON.stringify([reply])}\n</send_user_message_question_reply>`;
+  return { text: presentUserText(inputText), inputParts: [{ type: "text", text: inputText }] };
+}
+
 /** Decode only the complete, known native question-reply envelope for display.
  * Ordinary prose, quoted examples and unknown payloads keep their original text.
  */

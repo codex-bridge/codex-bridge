@@ -211,9 +211,12 @@ export class LocalWebBridgeApi implements WebBridgeApi {
     if (!this.conversation?.sender || !this.conversation.store || !this.conversation.isRuntimeConnected) throw new Error("Web send API is unavailable.");
     const { access: accessService, sender, store, isRuntimeConnected } = this.conversation;
     const access = await accessService.requireOwned(input.threadId, WEB_SOURCE_ID, input.leaseVersion, assertCurrent);
+    let replyParts: CodexTurnInputPart[] | undefined;
     if (input.replyToken) {
       if (!this.conversation.assistantReplies || input.attachments?.length) throw new AssistantReplyError();
-      input = { ...input, text: this.conversation.assistantReplies.resolve(input.replyToken, access.session.id, WEB_SOURCE_ID).text };
+      const reply = this.conversation.assistantReplies.resolve(input.replyToken, access.session.id, WEB_SOURCE_ID);
+      input = { ...input, text: reply.text };
+      replyParts = reply.inputParts;
     }
     let consumed = false;
     const beforeSend = async (): Promise<void> => {
@@ -229,7 +232,7 @@ export class LocalWebBridgeApi implements WebBridgeApi {
       if (input.replyToken && !consumed) {
         this.conversation!.assistantReplies!.consume(input.replyToken, access.session.id, WEB_SOURCE_ID); consumed = true;
       }
-    }, false);
+    }, false, replyParts);
   }
 
   subscribeMessages(listener: (delivery: WebMessageDelivery) => void): () => void {
@@ -360,7 +363,7 @@ export class LocalWebBridgeApi implements WebBridgeApi {
     access: Awaited<ReturnType<SessionAccessService["requireOwned"]>>,
     sender: Pick<IncomingTurnService, "route">,
     store: Pick<BridgeStore, "hasTelegramMessage">,
-    beforeSend: () => Promise<void>, queue: boolean): Promise<WebSendResult> {
+    beforeSend: () => Promise<void>, queue: boolean, replyParts?: CodexTurnInputPart[]): Promise<WebSendResult> {
     const sourceMessageId = `${queue ? "web-queue" : "web"}:${input.requestId}`;
     if (await store.hasTelegramMessage(access.session.id, sourceMessageId)) {
       access.assertCurrent();
@@ -383,7 +386,7 @@ export class LocalWebBridgeApi implements WebBridgeApi {
         ...saved.map((file): CodexTurnInputPart => file.kind === "image"
           ? { type: "localImage", path: file.localPath }
           : { type: "mention", name: file.name, path: file.localPath })
-      ] : undefined;
+      ] : replyParts;
       const result = await sender.route(access.session, {
         telegramChatId: WEB_SOURCE_ID, telegramMessageId: sourceMessageId, text: routedText,
         ...(inputParts ? { inputParts } : {}), ...(queue ? { queue: true } : {})

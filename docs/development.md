@@ -89,11 +89,17 @@ and built frontend; never reuse a production database for this fixture.
 
 Each live asynchronous question also has a `Cancel this choice` action, including
 free-text questions. It uses the same session/source/lease-bound, one-use reply
-token as the answer options. Its authoritative ordinary-text reply identifies the
-question number and quoted title, states that no option or action is approved,
+token as the answer options. Both answers and cancellations use the App's
+`send_user_message_question_reply` text envelope, linking the original agent
+message ID and question index. Server-trusted input parts carry this association;
+the visible transcript shows only readable `Question` / `Answer` text. No public
+API field or database schema is added for the envelope. Cancellation identifies
+the question number and quoted title, states that no option or action is approved,
 and limits cancellation to that choice. This is not `turn/interrupt`, an approval
 decision, or a native question RPC response. The current start/steer path delivers
 it and consumes only that question's controls; other questions remain answerable.
+The App can dismiss the linked question after the reply is accepted; a pending
+steer does not yet resolve it.
 Web keeps the composer draft. History/cache do not restore old tokens, and an
 unknown delivery outcome is not retried automatically. Existing Telegram/Slack
 keyboards may remain visible after consumption, but stale callbacks cannot send.
