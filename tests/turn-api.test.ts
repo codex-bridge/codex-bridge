@@ -55,6 +55,15 @@ test("steering carries application context separately from user message text", a
   assert.equal(request.expectedTurnId, "turn");
 });
 
+test("steering after subscription loss prepares only its target before submitting input", async () => {
+  const calls: string[] = [];
+  const f = turnFixture({ needsSubscription: () => true,
+    resumeThread: async id => { calls.push(`resume:${id}`); },
+    requestKnownMethod: async method => { calls.push(method); return { turnId: "running" }; } });
+  await f.api.steerTurn("target", "running", "Continue");
+  assert.deepEqual(calls, ["resume:target", "turn/steer"]);
+});
+
 test("the same session rereads latest model and effective config at each new turn without changing its identity", async () => {
   let current = { ...snapshot }, reads = 0;
   const params: Array<Record<string, unknown>> = [];

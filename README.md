@@ -188,6 +188,9 @@ also lets you release ownership back to external Codex when Bridge permits it.
   controlling entry at a time across Web, Slack threads and Telegram topics.
 - Acquiring a session restores up to five recent user/assistant messages.
   Temporary progress statistics are not a complete conversation archive.
+- Shared-mode reconnects do not load idle sessions. Session selection reads history;
+  sending input or explicitly acquiring a session activates its runtime. Idle
+  CLI/App sessions may stop mirroring after reconnect until activated again.
 - Slack and Web retain live workflow activity. Telegram shows phase-end
   summaries, with Run limited to execution statistics, and coalesces Working
   status changes at a minimum 20-second interval; its clock does not refresh

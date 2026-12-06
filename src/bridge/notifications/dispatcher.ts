@@ -59,6 +59,13 @@ export class NotificationDispatcher {
       await this.deps.notificationMessageService.handleSharedRecoveryFailure(notification.params);
       return;
     }
+    if (notification.method === "bridge/shared/observationEnded") {
+      const params = asRecord(notification.params);
+      if (typeof params?.threadId === "string" && typeof params.turnId === "string") {
+        await this.deps.notificationTurnService.endObservation(params.threadId, params.turnId);
+      }
+      return;
+    }
     if (notification.method === "bridge/shared/turnSnapshot") {
       const params = asRecord(notification.params), turn = asRecord(params?.turn);
       if (params?.runtimeOnly && turn?.status === "inProgress" && typeof params.threadId === "string" && typeof turn.id === "string" &&

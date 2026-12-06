@@ -9,7 +9,7 @@ export type TurnApiDependencies = {
   getObservedThreadSettings: (threadId: string) => AppServerThreadStatus | undefined;
   readCodexConfigSnapshot: (cwd: string) => Promise<CodexConfigSnapshot>;
   readLoadedThreadsStatus: (threadId: string) => Promise<AppServerLoadedThreadsStatus | null>;
-  resumeThread: (threadId: string, cwd: string, assertCurrent?: () => void, timeoutMs?: number) => Promise<unknown>;
+  resumeThread: (threadId: string, cwd?: string, assertCurrent?: () => void, timeoutMs?: number) => Promise<unknown>;
   request: (method: "turn/start" | "turn/interrupt", params?: unknown, options?: { timeoutMs?: number }) => Promise<unknown>;
   requestKnownMethod: (method: "turn/steer", params?: unknown, options?: { timeoutMs?: number }) => Promise<unknown>;
   onTurnStartBeginning: () => void;
@@ -138,6 +138,10 @@ export class CodexTurnApi {
   async steerTurn(threadId: string, turnId: string, text: string, inputParts?: CodexTurnInputPart[],
     assertCurrent?: () => void, timeoutMs?: number, additionalContext?: SendTurnOptions["additionalContext"]): Promise<{ turnId: string | null }> {
     await this.deps.connect();
+    if (this.deps.needsSubscription?.(threadId)) {
+      assertCurrent?.();
+      await this.deps.resumeThread(threadId, undefined, assertCurrent, timeoutMs);
+    }
     const input = inputParts?.length ? inputParts : [{ type: "text" as const, text }];
     logger.info("codex.turn.steer", { threadId, turnId, inputPartCount: input.length, text });
     const params = {

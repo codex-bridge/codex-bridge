@@ -23,6 +23,11 @@ export class SessionReader {
     session: SessionRecord;
     recentMessages: RecentMessage[];
   }> {
+    if (this.deps.codexClient.isSharedDaemon?.()) {
+      const result = await this.readSessionTranscript(session);
+      await this.deps.store.touchSession(session.id);
+      return result;
+    }
     let currentSession = session;
     let recentMessages: RecentMessage[];
     let recentMessagesSource: "turns" | "resume" | "rollout" | "database";

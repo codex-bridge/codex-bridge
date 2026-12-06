@@ -483,10 +483,14 @@ bounded original user-text identity for legacy messages without native item IDs;
 two different uploads with the same visible request/count are not deduplicated.
 The optional cache field is backward compatible; SQLite needs no migration.
 
-A dropped shared connection does not establish task failure. Reconnection uses
-bounded backoff and re-subscribes only this client's desired threads. It reads up
-to three recent turns to reconcile accepted work and the current runtime, without
-replaying historical user/assistant text or process statistics. Events received on
+A dropped shared connection does not establish task failure. Transport connection
+and session activation are separate: ordinary `connect()` and read-only requests
+never restore missing subscriptions. Automatic recovery uses bounded backoff,
+checks current thread status without loading a runtime, and resumes only threads
+that are still running. Idle subscriptions do not survive a disconnect as future
+activation requests. It reads up to three recent turns to reconcile accepted work
+and the current runtime, without replaying historical user/assistant text or process
+statistics. Events received on
 the new connection remain live and are delivered with native-identity deduplication.
 It never retries writes with unknown outcomes. Explicitly opening/binding a session
 still reads the latest five conversation messages; browser history loading and
@@ -499,12 +503,20 @@ info level. It still invalidates connection-local inputs and approvals and reset
 subagent tracking, without sending a false subagent-failure notice. Unexpected
 loss retains failed connection state and warning logs; shared Codex work may
 continue independently.
-After a full Bridge process restart, shared subscriptions are rebuilt from valid
-persisted bindings: the selected session or accepted work for that exact binding,
-and independently owned Web sessions. Unbound, inactive and archived sessions are
-not restored. A saved active turn is reconciled against the recent-turn snapshot
-when available; idle alone is not evidence of interruption. Selecting or acquiring
-a running CLI session hydrates its active turn instead of treating it as new work.
+After a full Bridge process restart, valid persisted bindings identify read-only
+candidates: the selected session or accepted work for that exact binding, and
+independently owned Web sessions. An idle binding never triggers `thread/resume`.
+Unbound, inactive and archived sessions are not observed. Saved turn IDs identify
+outcomes to check; they do not prove the runtime is running. An idle thread's known
+terminal result settles its saved route through read-only history. If the result
+is unavailable, Bridge retires only its local observation and shows `Observation
+ended`, without claiming upstream success or failure or automatically continuing.
+Ordinary session selection reads five recent dialogue messages without loading
+the shared runtime. Sending or steering input prepares only its target; explicit
+acquisition/recovery and compaction may also load that target. After reconnect,
+an idle session's future CLI/App activity may remain unseen until it is explicitly
+activated again. Acquiring a running CLI session hydrates its active turn instead
+of treating it as new work.
 Running shared activity does not establish an independent writer conflict.
 Dedupe caches remain in memory. Existing three-platform ownership rules remain
 local to Bridge and cannot enforce an atomic exclusive lease against CLI.

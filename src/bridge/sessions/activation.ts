@@ -20,6 +20,7 @@ export type SessionActivationDependencies = {
   >;
   clearBatchDecisionMessage: (session: SessionRecord) => Promise<void>;
   onSelectionChanged?: (sourceId: string) => Promise<void>;
+  retryExternalOnSelection?: boolean;
   isActiveWriterConflictError: (error: unknown) => boolean;
   sessionHandoffCallback: (sessionId: string, leaseVersion?: number) => string;
   createSessionActionSpec: (
@@ -62,7 +63,7 @@ export class SessionActivationService {
     const sessionId = targetSession.id;
     await this.assertSelected(telegramChatId, sessionId);
     const ownershipPrompt = await this.deps.sessionOwnershipService.getSessionOwnershipPrompt(targetSession, telegramChatId,
-      { assertCurrent: () => this.assertSelected(telegramChatId, sessionId) });
+      { retryExternal: this.deps.retryExternalOnSelection, assertCurrent: () => this.assertSelected(telegramChatId, sessionId) });
     await this.assertSelected(telegramChatId, sessionId);
     if (ownershipPrompt) throw new SessionActivationError(ownershipPrompt);
     const ownership = this.deps.store.claimSession(sessionId, telegramChatId);

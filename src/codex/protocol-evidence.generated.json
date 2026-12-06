@@ -1,6 +1,6 @@
 {
   "version": "0.173.0",
-  "generatedAt": "2026-12-03",
+  "generatedAt": "2026-12-06",
   "includesExperimental": true,
   "schemaMethods": {
     "request": [
@@ -761,6 +761,7 @@
     ],
     "thread/read": [
       "src/codex/error-policy.ts",
+      "src/codex/shared-sessions.ts",
       "src/codex/thread-api.ts"
     ],
     "thread/readState/changed": [
@@ -808,6 +809,7 @@
       "src/codex/notification-events.ts"
     ],
     "thread/turns/list": [
+      "src/codex/shared-sessions.ts",
       "src/codex/thread-api.ts"
     ],
     "thread/unarchive": [

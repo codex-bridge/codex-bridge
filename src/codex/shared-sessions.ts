@@ -1,10 +1,11 @@
 import { createHash, randomUUID } from "node:crypto";
 import { asRecord, firstString } from "./protocol-utils.js";
+import { extractThreadStatus } from "./thread-api.js";
 import type { AppServerServerRequest, JsonRpcNotification } from "./app-server-connection.js";
 
 type Inbound = { notification: JsonRpcNotification } | { request: AppServerServerRequest };
 type Dependencies = {
-  request: (method: string, params: unknown) => Promise<unknown>;
+  request: (method: string, params: unknown, options?: { timeoutMs?: number }) => Promise<unknown>;
   notification: (event: JsonRpcNotification) => void;
   serverRequest: (request: AppServerServerRequest) => void;
   rememberSettings: (threadId: string, result: unknown) => void;
@@ -21,6 +22,7 @@ export class SharedSessions {
   private readonly restoreErrors = new Map<string, string>();
   private buffered: Inbound[] | null = null;
   private bufferBytes = 0;
+  private generation = 0;
 
   constructor(private readonly deps: Dependencies) {}
 
@@ -34,14 +36,22 @@ export class SharedSessions {
   observeRuntimeSnapshot(threadId: string, value: unknown): void {
     const turns = asRecord(asRecord(value)?.initialTurnsPage)?.data;
     const turn = Array.isArray(turns) ? asRecord(turns[0]) : null;
-    if (turn?.status === "inProgress" && !this.terminalTurns.has(`${threadId}\0${String(turn.id)}`)) this.deps.notification({ method: "bridge/shared/turnSnapshot", params: { threadId, turn, runtimeOnly: true } });
+    if (turn?.status === "inProgress" && typeof turn.id === "string" && !this.terminalTurns.has(`${threadId}\0${turn.id}`)) {
+      this.expectedTurns.set(threadId, turn.id);
+      this.deps.notification({ method: "bridge/shared/turnSnapshot", params: { threadId, turn, runtimeOnly: true } });
+    }
   }
 
   needsSubscription(threadId: string): boolean { return !this.subscribed.has(threadId); }
   hasMissingSubscriptions(): boolean { return [...this.desired].some(id => !this.subscribed.has(id)); }
 
   begin(): void { this.buffered = []; this.bufferBytes = 0; }
-  disconnected(): void { this.subscribed.clear(); this.buffered = null; this.bufferBytes = 0; }
+  disconnected(): void {
+    this.generation++;
+    this.subscribed.clear(); this.buffered = null; this.bufferBytes = 0;
+    // An idle subscription is not a reason to activate a runtime after reconnect.
+    for (const id of this.desired) if (!this.expectedTurns.has(id)) this.desired.delete(id);
+  }
   stop(): void { this.disconnected(); this.desired.clear(); this.expectedTurns.clear(); }
 
   notification(event: JsonRpcNotification): void {
@@ -81,13 +91,39 @@ export class SharedSessions {
 
   async restore(): Promise<Array<{ threadId: string; error: string }>> {
     const failures: Array<{ threadId: string; error: string }> = [];
+    const generation = this.generation;
     for (const id of [...this.desired]) {
       if (this.subscribed.has(id)) continue;
       try {
+        // Reading status/history must never load a thread or acquire its writer.
+        const status = extractThreadStatus(await this.deps.request("thread/read", { threadId: id, excludeTurns: true }, { timeoutMs: 5_000 }), id);
+        if (generation !== this.generation) break;
+        if (!this.desired.has(id) || this.subscribed.has(id)) continue;
+        if (status.activity !== "running") {
+          if (status.activity === "unknown") throw new Error("Cannot verify current Codex thread activity.");
+          const expected = this.expectedTurns.get(id);
+          if (expected) {
+            const page = asRecord(await this.deps.request("thread/turns/list", {
+              threadId: id, limit: 3, sortDirection: "desc", itemsView: "summary"
+            }, { timeoutMs: 5_000 }));
+            if (generation !== this.generation) break;
+            if (!this.desired.has(id) || this.subscribed.has(id)) continue;
+            const turns = Array.isArray(page?.data) ? page.data : [];
+            const terminal = turns.map(asRecord).find(turn => turn?.id === expected &&
+              ["completed", "failed", "interrupted"].includes(String(turn.status)));
+            if (terminal) this.restoreRuntimeSnapshot(id, { initialTurnsPage: { data: [terminal] } });
+            else this.deps.notification({ method: "bridge/shared/observationEnded", params: { threadId: id, turnId: expected } });
+          }
+          this.expectedTurns.delete(id);
+          this.desired.delete(id);
+          this.restoreErrors.delete(id);
+          continue;
+        }
         const value = await this.deps.request("thread/resume", {
           threadId: id, excludeTurns: true,
           initialTurnsPage: { limit: 3, sortDirection: "desc", itemsView: "full" }
-        });
+        }, { timeoutMs: 5_000 });
+        if (generation !== this.generation) break;
         // A release while the request was pending must not restore an unwanted subscription.
         if (!this.desired.has(id)) {
           await this.deps.request("thread/unsubscribe", { threadId: id });
@@ -98,6 +134,7 @@ export class SharedSessions {
         this.deps.rememberSettings(id, value);
         this.restoreRuntimeSnapshot(id, value);
       } catch (error) {
+        if (generation !== this.generation) break;
         if (!this.desired.has(id)) continue;
         const message = error instanceof Error ? error.message : String(error);
         failures.push({ threadId: id, error: message });

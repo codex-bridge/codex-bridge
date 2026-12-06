@@ -358,6 +358,7 @@ export class CodexAppServerClient {
   private readonly connection: AppServerConnection;
   private readonly sharedSessions: SharedSessions | null;
   private connectPending: Promise<void> | null = null;
+  private sharedRecoveryPending: Promise<void> | null = null;
   private reconnectTimer: NodeJS.Timeout | null = null;
   private closing = false;
   private closeGeneration = 0;
@@ -382,7 +383,7 @@ export class CodexAppServerClient {
   constructor(private readonly config: AppConfig) {
     this.authFilePath = getCodexAuthFilePath();
     this.sharedSessions = config.codexTransport === "shared-daemon" ? new SharedSessions({
-      request: (method, params) => this.connection.request(method, params, { timeoutMs: 8_000 }),
+      request: (method, params, options) => this.connection.request(method, params, options ?? { timeoutMs: 8_000 }),
       notification: event => this.handleNotification(event),
       serverRequest: request => this.handleServerRequest(request),
       rememberSettings: (id, result) => this.rememberThreadSettings(id, result)
@@ -583,6 +584,7 @@ export class CodexAppServerClient {
     if (!this.sharedSessions) return;
     this.sharedSessions.expect(threads);
     await this.connect();
+    await this.recoverSharedThreads();
   }
 
   isSharedDaemon(): boolean { return this.config?.codexTransport === "shared-daemon"; }
@@ -593,13 +595,12 @@ export class CodexAppServerClient {
     const generation = this.closeGeneration;
     const connect = async () => {
       const wasConnected = this.connection.isInitialized();
-      if (wasConnected && !this.sharedSessions?.hasMissingSubscriptions()) return;
+      if (wasConnected) return;
       this.sharedSessions?.begin();
       this.authReconnect.start();
       try {
         await this.connection.connect();
         const connectionGeneration = this.connection.getGeneration();
-        const failures = await this.sharedSessions?.restore() ?? [];
         if (!this.connection.isInitialized() || connectionGeneration !== this.connection.getGeneration()) {
           throw new Error("Codex connection was lost during subscription recovery.");
         }
@@ -607,11 +608,7 @@ export class CodexAppServerClient {
         this.sharedSessions?.finish();
         if (this.sharedSessions) {
           this.handleNotification({ method: "bridge/runtime/reconnected", params: { reason: "shared-daemon" } });
-          for (const failure of failures) {
-            logger.warn("codex.shared.subscription_failed", failure);
-          }
-          if (failures.length) this.scheduleSharedReconnect();
-          else this.reconnectDelay = 1_000;
+          if (!this.sharedSessions.hasMissingSubscriptions()) this.reconnectDelay = 1_000;
         }
       } catch (error) {
         this.sharedSessions?.disconnected();
@@ -624,6 +621,33 @@ export class CodexAppServerClient {
     finally { if (this.connectPending === pending) this.connectPending = null; }
   }
 
+  private async recoverSharedThreads(): Promise<void> {
+    if (this.sharedRecoveryPending) return this.sharedRecoveryPending;
+    if (!this.sharedSessions || !this.sharedSessions.hasMissingSubscriptions()) return;
+    const generation = this.connection.getGeneration();
+    const recovery = async () => {
+      this.sharedSessions!.begin();
+      try {
+        const failures = await this.sharedSessions!.restore();
+        if (!this.connection.isInitialized() || generation !== this.connection.getGeneration() || this.closing) {
+          throw new Error("Codex connection was lost during subscription recovery.");
+        }
+        this.sharedSessions!.finish();
+        for (const failure of failures) logger.warn("codex.shared.subscription_failed", failure);
+        if (failures.length) this.scheduleSharedReconnect();
+        else this.reconnectDelay = 1_000;
+      } catch (error) {
+        // A lost connection already cleared its buffer. Never clear a newer connection.
+        if (generation === this.connection.getGeneration()) this.sharedSessions!.finish();
+        throw error;
+      }
+    };
+    const pending = recovery();
+    this.sharedRecoveryPending = pending;
+    try { await pending; }
+    finally { if (this.sharedRecoveryPending === pending) this.sharedRecoveryPending = null; }
+  }
+
   async close(): Promise<void> {
     ++this.closeGeneration;
     this.closing = true;
@@ -633,13 +657,14 @@ export class CodexAppServerClient {
     this.authReconnect.stop();
     await this.closeAppServer("Codex App Server was closed.");
     await this.connectPending?.catch(() => {});
+    await this.sharedRecoveryPending?.catch(() => {});
   }
 
   private scheduleSharedReconnect(): void {
     if (!this.sharedSessions || this.closing || this.reconnectTimer) return;
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
-      void this.connect().catch(error => {
+      void this.connect().then(() => this.recoverSharedThreads()).catch(error => {
         logger.warn("codex.shared.reconnect_failed", { error: String(error) });
         this.scheduleSharedReconnect();
       });
@@ -1049,6 +1074,10 @@ export class CodexAppServerClient {
   }
 
   private handleNotification(notification: AppServerNotification): void {
+    if (notification.method === "bridge/shared/observationEnded") {
+      const turnId = firstString(asRecord(notification.params)?.turnId);
+      if (turnId) this.threadRuntimeState.trackTurnLifecycle("completed", turnId);
+    }
     if (notification.method === "thread/settings/updated") {
       const params = asRecord(notification.params);
       const settings = asRecord(params?.threadSettings);

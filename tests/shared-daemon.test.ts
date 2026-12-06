@@ -50,6 +50,7 @@ test("shared client reconnects and restores only its subscriptions without retry
   let writes = 0, resumes = 0;
   const server = await daemonFixture(t, (peer, request) => {
     if (request.method === "initialize") peer.send({ id: request.id, result: { userAgent: "codex_bridge/0.172.0", codexHome: getCodexHomePath() } });
+    else if (request.method === "thread/read") peer.send({ id: request.id, result: { thread: { id: "thread", status: { type: "active" } } } });
     else if (request.method === "thread/resume") {
       resumes++;
       peer.send({ id: request.id, result: { thread: { id: "thread", status: { type: "active" } }, initialTurnsPage: { data: [{ id: "turn", status: "inProgress", items: [] }] } } });
@@ -85,12 +86,59 @@ test("another subscriber resolving approval invalidates Bridge's token", unix, a
   await assert.rejects(client.resolveApproval(token, "accept", "item/commandExecution/requestApproval"), /original connection/);
 });
 
+test("ordinary reads and explicit target activation do not retry another session's failed recovery", unix, async t => {
+  const calls: string[] = [];
+  const server = await daemonFixture(t, (peer, request) => {
+    if (request.id === undefined) return;
+    if (request.method === "initialize") {
+      peer.send({ id: request.id, result: { codexHome: getCodexHomePath() } }); return;
+    }
+    const id = String(request.params?.threadId);
+    calls.push(`${request.method}:${id}`);
+    if (id === "unavailable") {
+      peer.send({ id: request.id, error: { code: -32000, message: "Temporary read failure" } }); return;
+    }
+    peer.send({ id: request.id, result: { thread: { id, status: { type: "idle" } } } });
+  });
+  const client = new CodexAppServerClient({ codexTransport: "shared-daemon", codexDaemonSocket: server.path,
+    codexAppServerCommand: "unused", codexAppServerArgs: [] } as unknown as AppConfig);
+  t.after(() => client.close());
+  await client.restoreSharedThreads([{ threadId: "unavailable", turnId: "saved" }]);
+  calls.length = 0;
+  await client.readThreadStatus("target", undefined, { readOnly: true });
+  await client.resumeThread("target");
+  assert.deepEqual(calls, ["thread/read:target", "thread/resume:target"]);
+});
+
+test("release during the read-only recovery probe cannot reactivate that session", async () => {
+  const calls: string[] = [];
+  const sessions = new SharedSessions({ request: async method => {
+    calls.push(method);
+    sessions.trackResponse("thread/unsubscribe", { threadId: "released" }, { status: "notLoaded" });
+    return { thread: { status: { type: "active" } } };
+  }, notification: () => {}, serverRequest: () => {}, rememberSettings: () => {} });
+  sessions.expect([{ threadId: "released", turnId: "old" }]);
+  await sessions.restore();
+  assert.deepEqual(calls, ["thread/read"]);
+  assert.equal(sessions.hasMissingSubscriptions(), false);
+});
+
+test("unknown current runtime activity never authorizes loading a saved running turn", async () => {
+  const calls: string[] = [];
+  const sessions = new SharedSessions({ request: async method => { calls.push(method); return { thread: { status: { type: "futureStatus" } } }; },
+    notification: () => {}, serverRequest: () => {}, rememberSettings: () => {} });
+  sessions.expect([{ threadId: "unknown", turnId: "old" }]);
+  assert.equal((await sessions.restore()).length, 1);
+  assert.deepEqual(calls, ["thread/read"]);
+});
+
 test("recovery restores runtime state and delivers buffered live conversation only once", async () => {
   const events: string[] = [];
   const item = { id: "message", type: "agentMessage", text: "Done" };
-  const sessions = new SharedSessions({ request: async () => ({ initialTurnsPage: { data: [{ id: "turn", status: "inProgress", items: [item] }] } }),
+  const sessions = new SharedSessions({ request: async () => ({ thread: { status: { type: "active" } }, initialTurnsPage: { data: [{ id: "turn", status: "inProgress", items: [item] }] } }),
     notification: n => events.push(n.method), serverRequest: () => {}, rememberSettings: () => {} });
   sessions.trackResponse("thread/resume", { threadId: "thread" }, {});
+  sessions.expect([{ threadId: "thread", turnId: "turn" }]);
   sessions.disconnected();
   sessions.begin();
   sessions.notification({ method: "item/completed", params: { threadId: "thread", turnId: "turn", item } });
@@ -110,9 +158,10 @@ test("one unavailable subscription does not prevent restoration of another", asy
   const sessions = new SharedSessions({ request: async (_method, params) => {
     const id = (params as { threadId: string }).threadId;
     if (id === "unavailable") throw new Error("unavailable");
+    if (_method === "thread/read") return { thread: { status: { type: "active" } } };
     restored.push(id); return {};
   }, notification: () => {}, serverRequest: () => {}, rememberSettings: () => {} });
-  for (const id of ["unavailable", "available"]) sessions.trackResponse("thread/resume", { threadId: id }, {});
+  sessions.expect(["unavailable", "available"].map(threadId => ({ threadId, turnId: `turn-${threadId}` })));
   sessions.disconnected(); sessions.begin();
   assert.deepEqual(await sessions.restore(), [{ threadId: "unavailable", error: "unavailable" }]); sessions.finish();
   assert.deepEqual(restored, ["available"]);
@@ -133,13 +182,14 @@ test("native clientId suppresses only Bridge's own input, not another client's i
 
 test("recovery reconciles the latest runtime without replaying conversation across missed turns", async () => {
   const delivered: string[] = [];
-  const sessions = new SharedSessions({ request: async () => ({ initialTurnsPage: { data: [3, 2, 1].map(n => ({ id: `turn-${n}`, status: "completed", items: [
+  const sessions = new SharedSessions({ request: async () => ({ thread: { status: { type: "active" } }, initialTurnsPage: { data: [3, 2, 1].map(n => ({ id: `turn-${n}`, status: "completed", items: [
     { id: `u${n}`, type: "userMessage", content: [{ type: "text", text: "question" }] },
     { id: `a${n}`, type: "agentMessage", text: "reply" }
   ] })) } }), notification: n => {
     delivered.push(n.method);
   }, serverRequest: () => {}, rememberSettings: () => {} });
   sessions.trackResponse("thread/resume", { threadId: "thread" }, {});
+  sessions.expect([{ threadId: "thread", turnId: "turn-3" }]);
   sessions.disconnected(); sessions.begin(); await sessions.restore(); sessions.finish();
   assert.deepEqual(delivered, ["bridge/shared/turnSnapshot", "turn/started", "turn/completed"]);
 });
@@ -151,7 +201,7 @@ for (const status of ["completed", "failed", "interrupted"]) {
       { type: "userMessage", id: "old-user", content: [{ type: "text", text: "old question" }] },
       { type: "agentMessage", id: "old-reply", text: "old reply" }
     ] };
-    const sessions = new SharedSessions({ request: async () => ({ initialTurnsPage: { data: [
+    const sessions = new SharedSessions({ request: async () => ({ thread: { status: { type: "active" } }, initialTurnsPage: { data: [
       { id: "current", status: "inProgress", items: [] }, saved
     ] } }), notification: n => events.push(n), serverRequest: () => {}, rememberSettings: () => {} });
     sessions.expect([{ threadId: "thread", turnId: "accepted" }]);
@@ -198,8 +248,9 @@ test("a second disconnect during restore cannot publish reconnected on a dead co
   let firstPeer: Peer | undefined;
   const server = await daemonFixture(t, (peer, request) => {
     if (request.method === "initialize") peer.send({ id: request.id, result: { userAgent: "codex_bridge/0.173.0", codexHome: getCodexHomePath() } });
+    if (request.method === "thread/read") peer.send({ id: request.id, result: { thread: { status: { type: "active" } } } });
     if (request.method === "thread/resume") {
-      if (++resumes === 1) { firstPeer = peer; peer.send({ id: request.id, result: { thread: { id: "thread" } } }); }
+      if (++resumes === 1) { firstPeer = peer; peer.send({ id: request.id, result: { thread: { id: "thread" }, initialTurnsPage: { data: [{ id: "turn", status: "inProgress", items: [] }] } } }); }
       else peer.disconnect();
     }
   });

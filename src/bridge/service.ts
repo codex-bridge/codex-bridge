@@ -382,6 +382,7 @@ export class BridgeService {
     });
     this.sessionActivationService = new SessionActivationService({
       store,
+      retryExternalOnSelection: !codexClient.isSharedDaemon?.(),
       onSelectionChanged: (sourceId) => this.updateConversationSession(sourceId),
       sessionReader: this.sessionReader,
       sessionOwnershipService: this.sessionOwnershipService,
@@ -1582,6 +1583,8 @@ export class BridgeService {
   private async reconcileRecoveredTurnState(): Promise<void> {
     await this.notificationAuxiliaryService.reconcileClosedRequests();
     if (this.codexClient.isSharedDaemon?.()) {
+      // These bindings are read-only candidates, not instructions to load a runtime.
+      // The shared client resumes only currently running threads and settles old routes.
       const threads: Array<{ threadId: string; turnId?: string }> = [];
       const phases = new Map(this.store.listActiveProgressPhaseMessages().map(phase => [phase.codexThreadId, phase]));
       for (const session of await this.store.listSessionsForPolling()) {
@@ -1590,7 +1593,7 @@ export class BridgeService {
         if (!binding || !hasObservableSessionBinding(this.store, session)) continue;
         const route = this.store.getActiveTurnRoute(session.codexThreadId);
         const phase = phases.get(session.codexThreadId);
-        const turnId = route?.turnId ?? phase?.turnId;
+        const turnId = route?.turnId ?? phase?.turnId ?? lease?.ownerTurnId;
         this.notificationSessionRouter.remember(session);
         threads.push({ threadId: session.codexThreadId, ...(turnId && turnId !== "unknown" ? { turnId } : {}) });
       }

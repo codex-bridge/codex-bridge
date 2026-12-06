@@ -31,6 +31,30 @@ export type NotificationTurnDependencies = {
 export class NotificationTurnService {
   constructor(private readonly deps: NotificationTurnDependencies) {}
 
+  /** Retire local observation when the runtime is idle but its old result is unknown. */
+  async endObservation(threadId: string, turnId: string): Promise<void> {
+    const active = this.deps.store.getActiveTurnRoute(threadId)?.turnId ?? this.deps.inFlightTurnIdByThread.get(threadId);
+    if (active && active !== turnId) return;
+    const session = await this.deps.resolveNotificationSession(threadId);
+    const current = this.deps.store.getActiveTurnRoute(threadId)?.turnId ?? this.deps.inFlightTurnIdByThread.get(threadId)
+      ?? (session ? this.deps.store.getSessionLease(session.id)?.ownerTurnId : null);
+    if (current !== turnId) return;
+    // Local route interruption is not an assertion about the upstream task result.
+    this.deps.store.completeTurnRoute(turnId, "interrupted");
+    if (this.deps.inFlightTurnIdByThread.get(threadId) === turnId) this.deps.inFlightTurnIdByThread.delete(threadId);
+    this.deps.cancelGoShortcut(threadId);
+    this.deps.assistantOutputByThread.delete(threadId);
+    this.deps.errorSeenByThread.delete(threadId);
+    this.deps.lastAssistantTelegramByThread.delete(threadId);
+    if (!session) return;
+    const clear = () => this.deps.store.clearSessionOwnerTurn(session.id, turnId);
+    if (this.deps.preserveTurnLease) this.deps.preserveTurnLease(session.id, clear);
+    else clear();
+    await this.deps.applyStatusUpdate(session, { threadId, kind: "clear", label: "Observation ended", detail: null, detailMode: "replace" });
+    await this.deps.clearProgressMessageForThread(threadId, { terminal: "interrupted", turnId });
+    await this.deps.promoteSessionHandoff(session);
+  }
+
   async handleStatusUpdate(
     statusUpdate: AppServerStatusUpdate,
     terminalTurnId?: string,

@@ -30,12 +30,15 @@ async function fixture(t: TestContext) {
   let peer: Peer | undefined;
   const resumes: string[] = [];
   const turns = new Map<string, Turn[]>();
+  const activities = new Map<string, string>();
+  const requests: Rpc[] = [];
   const calls: Call[] = [], responses: Rpc[] = [];
   let beforeResume: ((peer: Peer, threadId: string) => void) | undefined;
   const server = await daemonFixture(t, (p, request) => {
     peer = p;
     if (!request.method) { responses.push(request); return; }
     if (request.id === undefined) return;
+    requests.push(request);
     const threadId = String(request.params?.threadId);
     let result: unknown = {};
     switch (request.method) {
@@ -46,7 +49,9 @@ async function fixture(t: TestContext) {
         assert.deepEqual(request.params?.initialTurnsPage, { limit: 3, sortDirection: "desc", itemsView: "full" });
         result = { thread: { id: threadId, cwd: `/work/${threadId}`, status: { type: "active" } }, initialTurnsPage: { data: turns.get(threadId) ?? [] } };
         break;
-      case "thread/read": result = { thread: { id: threadId, cwd: `/work/${threadId}`, status: { type: "active" } } }; break;
+      case "thread/read": result = { thread: { id: threadId, cwd: `/work/${threadId}`,
+        status: { type: activities.get(threadId) ?? (turns.get(threadId)?.[0]?.status === "inProgress" ? "active" : "idle") } } }; break;
+      case "thread/turns/list": result = { data: turns.get(threadId) ?? [], nextCursor: null }; break;
       case "thread/queue/list": result = { data: [] }; break;
     }
     p.send({ id: request.id, result });
@@ -74,7 +79,7 @@ async function fixture(t: TestContext) {
   function sent(text: string) {
     return calls.filter(call => call.method === "sendRichMessage" && (call.args[1] as { markdown: string }).markdown.includes(text));
   }
-  return { store, client, service, turns, resumes, calls, responses, bind, sent,
+  return { store, client, service, turns, activities, requests, resumes, calls, responses, bind, sent,
     beforeSend: (fn: typeof beforeSend) => { beforeSend = fn; },
     send: (event: unknown) => peer!.send(event), disconnect: () => peer!.disconnect(), beforeResume: (fn: typeof beforeResume) => { beforeResume = fn; } };
 }
@@ -171,6 +176,78 @@ test("shared bootstrap restores private chat and independent Telegram topics, ex
   }
 });
 
+test("shared bootstrap and ordinary selection keep idle sessions unloaded while retaining history and binding", unix, async t => {
+  const f = await fixture(t);
+  const session = await f.bind(topicA, "idle-history");
+  await f.bind(topicB, "other-idle");
+  f.activities.set("idle-history", "notLoaded");
+  f.turns.set("idle-history", [{ id: "past", status: "completed", items: [
+    { id: "u", type: "userMessage", content: [{ type: "text", text: "Previous input" }] },
+    { id: "a", type: "agentMessage", text: "Previous reply" }
+  ] }]);
+  await f.service.bootstrap();
+  const lease = f.store.getSessionLease(session.id);
+  assert.deepEqual(f.resumes, []);
+  const result = await f.service.activateSession(topicA, session.id);
+  assert.deepEqual(result.recentMessages.map(message => message.text), ["Previous input", "Previous reply"]);
+  assert.deepEqual(f.resumes, []);
+  assert.equal(f.store.getSessionLease(session.id)?.ownerBindingId, lease?.ownerBindingId);
+  await f.client.connect();
+  await f.client.readThreadStatus("idle-history", undefined, { readOnly: true });
+  assert.deepEqual(f.resumes, [], "read-only calls never restore unrelated sessions");
+  f.store.markSessionExternalUnknown(session.id);
+  await assert.rejects(f.service.activateSession(topicA, session.id));
+  assert.deepEqual(f.resumes, [], "an external-lock marker requires explicit recovery, not a selection probe");
+});
+
+test("worker restart does not reload an old running turn or leave local Working locked", unix, async t => {
+  const f = await fixture(t);
+  const session = await f.bind(topicA, "worker-restarted");
+  f.turns.set(session.codexThreadId, [{ id: "old-running", status: "inProgress", items: [] }]);
+  await f.service.bootstrap();
+  await until(() => Boolean(f.store.getActiveTurnRoute(session.codexThreadId)));
+  const count = f.resumes.length;
+  f.activities.set(session.codexThreadId, "notLoaded");
+  // Persisted history can still say inProgress after the actual worker has gone.
+  f.disconnect();
+  await until(() => !f.store.getActiveTurnRoute(session.codexThreadId));
+  assert.equal(f.resumes.length, count);
+  assert.equal(f.store.getSessionLease(session.id)?.ownerTurnId, null);
+  assert.equal(f.sent("Step failed").length, 0);
+  assert.equal(f.sent("Working · Done").length, 0);
+});
+
+test("a saved owner turn without a route is not proof of runtime activity", unix, async t => {
+  const f = await fixture(t);
+  const session = await f.bind(topicA, "stale-owner");
+  assert.equal(f.store.setSessionOwnerTurn(session.id, topicA, "old"), true);
+  f.activities.set(session.codexThreadId, "notLoaded");
+  await f.service.bootstrap();
+  await until(() => f.store.getSessionLease(session.id)?.ownerTurnId === null);
+  assert.deepEqual(f.resumes, []);
+  assert.equal(f.store.getSelectedSessionId(topicA), session.id);
+  assert.equal(f.store.getActiveTurnRoute(session.codexThreadId), null);
+});
+
+test("an idle subscription is not reactivated after reconnect; explicit acquisition can join it again", unix, async t => {
+  const f = await fixture(t);
+  const session = await f.bind(topicA, "idle-after-turn");
+  f.turns.set(session.codexThreadId, [{ id: "done", status: "inProgress", items: [] }]);
+  await f.service.bootstrap();
+  await until(() => Boolean(f.store.getActiveTurnRoute(session.codexThreadId)));
+  f.send(completed(session.codexThreadId, "done"));
+  await until(() => !f.store.getActiveTurnRoute(session.codexThreadId));
+  const count = f.resumes.length;
+  f.activities.set(session.codexThreadId, "idle");
+  f.disconnect();
+  await until(() => !f.service.isRuntimeConnected());
+  await f.client.connect();
+  await f.client.readThreadStatus(session.codexThreadId, undefined, { readOnly: true });
+  assert.equal(f.resumes.length, count);
+  await f.client.resumeThread(session.codexThreadId);
+  assert.equal(f.resumes.length, count + 1);
+});
+
 test("shared bootstrap settles the saved turn's actual completion before joining a newer CLI turn", unix, async t => {
   const f = await fixture(t);
   const session = await f.bind(topicA, "missed");
@@ -197,7 +274,8 @@ test("shared bootstrap retains accepted work after navigation and closes an offl
   f.turns.set("accepted", [{ id: "offline", status: "completed", items: [] }]);
   await f.service.bootstrap();
   await until(() => f.store.getProgressPhaseMessage(phase.id)?.state === "phase_complete");
-  assert.ok(f.resumes.includes("accepted"));
+  assert.ok(!f.resumes.includes("accepted"));
+  assert.deepEqual(f.resumes, [], "completed work and the idle selection are read without activation");
   assert.equal(f.store.getActiveTurnRoute("accepted"), null);
   assert.equal(f.store.getSelectedSessionId("321"), (await f.store.getSessionByThreadId("selected"))?.id);
   assert.equal(f.calls.some(call => JSON.stringify(call.args).includes("Interrupted")), false);
