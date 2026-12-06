@@ -14,6 +14,7 @@ export type SessionTranscript = {
 };
 
 type TurnInput = {
+  echoUserInput?: boolean;
   inputParts?: CodexTurnInputPart[];
   queue?: boolean;
   telegramChatId: string;

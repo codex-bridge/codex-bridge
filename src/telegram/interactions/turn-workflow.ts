@@ -46,7 +46,8 @@ export async function handleTelegramTurnWorkflow(input: {
   const result = token ? await service.replyToAssistantOption(chatId, token) : await service.handleIncomingUserText({
     telegramChatId: chatId,
     telegramMessageId: `telegram-callback:${input.callbackId}`,
-    text: action === "quick:go" ? "go" : "next"
+    text: action === "quick:go" ? "go" : "next",
+    echoUserInput: true
   });
   if (!result.routed) {
     if (result.prompt) await responder.send(result.prompt);

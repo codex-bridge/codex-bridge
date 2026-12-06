@@ -11,6 +11,8 @@ import { validateDecisionInput } from "../decisions/formatters.js";
 import { USER_INPUT_METHOD } from "../../shared/user-input.js";
 
 export type IncomingTextInput = {
+  /** Button-originated input has no native user bubble on the chat platform. */
+  echoUserInput?: boolean;
   inputParts?: CodexTurnInputPart[];
   queue?: boolean;
   telegramChatId: string;

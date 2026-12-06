@@ -34,6 +34,7 @@ function formatConfigSyncError(error: unknown): string {
 }
 
 export type IncomingTurnDependencies = {
+  echoUserInput?: (session: SessionRecord, text: string) => Promise<void>;
   fileDelivery?: FileDeliveryService;
   deliverPendingNotices?: (session: SessionRecord, sourceId: string, assertCurrent?: () => void) => Promise<void>;
   preserveTurnLease?: (sessionId: string, change: () => boolean) => boolean;
@@ -204,6 +205,16 @@ export class IncomingTurnService {
         options?.assertCurrent();
         await this.deps.deliverPendingNotices?.(routedSession, input.telegramChatId, options?.assertCurrent);
         options?.assertCurrent();
+        if (input.echoUserInput) {
+          try {
+            await this.deps.echoUserInput?.({ ...routedSession, telegramChatId: input.telegramChatId }, input.text);
+          } catch (error) {
+            // An unknown display outcome must not cause a second Codex submission.
+            logger.warn("bridge.message.user_echo_failed", { sessionId: routedSession.id,
+              error: error instanceof Error ? error.message : String(error) });
+          }
+          options?.assertCurrent();
+        }
         fileContext = this.deps.fileDelivery?.prepare(routedSession, input.telegramChatId, activeTurnId);
         const additionalContext = () => fileContext ? { "bridge.file-delivery": { value: fileContext.instruction, kind: "application" as const } } : undefined;
         try {

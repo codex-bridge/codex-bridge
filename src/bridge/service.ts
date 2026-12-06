@@ -5,6 +5,7 @@ import { IncomingPayloadService, type IncomingAttachment } from "./input/payload
 import { QueuedSubmissionService } from "./input/queued-submission.js";
 import { IncomingPreflightService } from "./input/preflight.js";
 import { IncomingTurnService } from "./input/turn.js";
+import { createTranscriptMessageSpec } from "./renderers/thread-history.js";
 import { FileDeliveryService } from "./files/service.js";
 import { GoalCommandService } from "./goals/commands.js";
 import { GoalService } from "./goals/service.js";
@@ -716,6 +717,14 @@ export class BridgeService {
       renderSessionMenu: (chatId, page, options) => this.renderSessionMenu(chatId, page, options)
     });
     this.incomingTurnService = new IncomingTurnService({
+      echoUserInput: async (session, text) => {
+        const context = await this.captureActivityDeliveryContext(session.telegramChatId, session.id);
+        if (!context) return;
+        const spec = createTranscriptMessageSpec({ directory: this.getSessionDirectory(session), role: "user", text });
+        spec.session = { id: session.id, directory: this.getSessionDirectory(session) };
+        await this.progressService.appendWorkflowMessage(session, () => this.messageOperations.sendLongSpec(session.telegramChatId,
+          spec, { canSend: context.canSend, purpose: "user-input-echo" }));
+      },
       fileDelivery: this.fileDelivery,
       deliverPendingNotices: (session, sourceId, assertCurrent) => this.notificationNoticeService.flushPending(session, sourceId, assertCurrent),
       preserveTurnLease: (id, change) => this.preserveTurnLease(id, change),
@@ -1440,6 +1449,7 @@ export class BridgeService {
   }
 
   async handleIncomingUserText(input: {
+    echoUserInput?: boolean;
     inputParts?: CodexTurnInputPart[];
     queue?: boolean;
     telegramChatId: string;

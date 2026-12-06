@@ -85,6 +85,27 @@ Other text demonstrates Markdown and SSE behavior. Set `WEB_FIXTURE_HOST`,
 `WEB_FIXTURE_PORT` and `WEB_FIXTURE_STATIC_ROOT` to use an explicit test listener
 and built frontend; never reuse a production database for this fixture.
 
+## Quick-action user input
+
+Slack and Telegram Go / Next buttons request a local user-input echo. After
+preflight and configuration checks, the normal input route displays a standalone
+`User` transcript block in the original conversation before issuing start/steer.
+The shared transcript renderer supplies the directory and Markdown body; this
+message is not activity and closes a preceding Worklog/Status group. Ordinary
+typed messages and Web's existing optimistic user bubble do not request this echo.
+Slack identifies callbacks by their trigger ID, rather than the shared Actions
+card ID, so distinct clicks remain distinct while duplicate deliveries retain
+the same identity. Existing stored input IDs suppress repeated successful routes.
+
+Shared-daemon `clientUserMessageId` / native `clientId` filtering already suppresses
+Bridge's own reflected inputs. No text-based deduplication is added, so another
+client's identical `go` remains visible. A local echo is an input attempt, not a
+claim that Codex accepted or completed a task; a subsequent dispatch error retains
+that trace. Unknown echo delivery is logged without automatic resending and does
+not cause another Codex submission. The normal accepted-input persistence remains
+the only user-message database write. Local echoes retain captured session/lease
+authorization through the existing workflow and transport path.
+
 ## Asynchronous question cancellation
 
 Each live asynchronous question also has a `Cancel this choice` action, including

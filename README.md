@@ -188,6 +188,8 @@ also lets you release ownership back to external Codex when Bridge permits it.
   controlling entry at a time across Web, Slack threads and Telegram topics.
 - Acquiring a session restores up to five recent user/assistant messages.
   Temporary progress statistics are not a complete conversation archive.
+- Go / Next buttons in Slack and Telegram leave a standalone User message in the
+  conversation. Typed messages and reflected Codex inputs are not echoed twice.
 - Shared-mode reconnects restore running sessions and eligible idle sessions used
   within the last 24 hours. Selection and saved messages count as usage. Older idle
   sessions wait for explicit activation; existing subscriptions do not expire on a timer.

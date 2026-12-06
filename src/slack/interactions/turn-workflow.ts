@@ -60,8 +60,10 @@ export async function handleSlackTurnWorkflow(input: {
 
   const result = action.type === "turn.reply" ? await service.replyToAssistantOption(chatId, action.token) : await service.handleIncomingUserText({
     telegramChatId: chatId,
-    telegramMessageId: context.sourceMessageId ?? `slack-callback:${Date.now()}`,
-    text: action.text
+    telegramMessageId: context.triggerId ? `slack-callback:${context.triggerId}`
+      : context.sourceMessageId ?? `slack-callback:${Date.now()}`,
+    text: action.text,
+    echoUserInput: true
   });
   if (input.messageText && action.type !== "turn.reply") {
     const messageSpec = createMessage({
