@@ -85,6 +85,22 @@ Other text demonstrates Markdown and SSE behavior. Set `WEB_FIXTURE_HOST`,
 `WEB_FIXTURE_PORT` and `WEB_FIXTURE_STATIC_ROOT` to use an explicit test listener
 and built frontend; never reuse a production database for this fixture.
 
+## Asynchronous question cancellation
+
+Each live asynchronous question also has a `Cancel this choice` action, including
+free-text questions. It uses the same session/source/lease-bound, one-use reply
+token as the answer options. Its authoritative ordinary-text reply identifies the
+question number and quoted title, states that no option or action is approved,
+and limits cancellation to that choice. This is not `turn/interrupt`, an approval
+decision, or a native question RPC response. The current start/steer path delivers
+it and consumes only that question's controls; other questions remain answerable.
+Web keeps the composer draft. History/cache do not restore old tokens, and an
+unknown delivery outcome is not retried automatically. Existing Telegram/Slack
+keyboards may remain visible after consumption, but stale callbacks cannot send.
+Native blocking questions retain the separate `Skip questions` / empty-answers
+flow. Cancellation tells Codex the user's intent; Bridge does not synthesize a
+new upstream cancellation API or certify how the model will respond to that text.
+
 ## Telegram input and API lifecycle
 
 Telegram uses the official grammY runner with a maximum of 16 accepted updates at

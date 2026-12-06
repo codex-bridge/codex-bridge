@@ -82,6 +82,26 @@ test("Web options use the authoritative choice once and work as normal text whil
   assert.equal(f.calls.length, 1);
 });
 
+for (const running of [false, true]) test(`cancelling an async choice sends ordinary text via ${running ? "steer" : "start"} without an interrupt`, async t => {
+  const f = await sendFixture(t);
+  const actions = f.assistantReplies.createActions({ ...f.session, telegramChatId: "web:local" }, {
+    role: "assistant", text: "Proceed?", sourceItemId: "cancel-question", delivery: "async",
+    questions: [{ title: "Proceed?", options: ["Yes", "No"] }]
+  });
+  const cancel = actions.find(action => action.label === "Cancel this choice")!;
+  const token = parseAssistantReplyCallback(cancel.callback)!;
+  if (running) f.active.set("history-thread", "running");
+  const result = await f.api.sendText({ threadId: "history-thread", requestId: "cancel", text: "Yes", replyToken: token }, () => {});
+  assert.equal(result.accepted, true);
+  assert.deepEqual(f.calls, [running ? 'steer:Cancel this choice for question 1: "Proceed?".\nNo option is selected or approved. This cancels only this choice, not the overall task.'
+    : 'start:Cancel this choice for question 1: "Proceed?".\nNo option is selected or approved. This cancels only this choice, not the overall task.']);
+  for (const action of actions) {
+    await assert.rejects(f.api.sendText({ threadId: "history-thread", requestId: `again-${action.id}`, text: "Yes",
+      replyToken: parseAssistantReplyCallback(action.callback)! }, () => {}), /no longer available/);
+  }
+  assert.equal(f.calls.length, 1);
+});
+
 test("a Web send awaiting the thread queue rechecks its window and pending decisions before upstream work", async (t) => {
   for (const mode of ["window", "pending"] as const) {
     const fixture = await sendFixture(t);

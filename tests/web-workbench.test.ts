@@ -696,6 +696,25 @@ test("asynchronous option actions are scoped, one-use per question and preserve 
   assert.equal(sent.length, 1, "old choices cannot send to the newly selected session");
 });
 
+test("cancelling an asynchronous choice removes only that question's controls and retains the draft", async t => {
+  const sent: string[] = [];
+  const f = fixture({ send: async (_, __, text, requestId) => { sent.push(text); return { accepted: true, requestId }; } });
+  t.after(() => f.controller.dispose()); await open(f);
+  f.controller.setDraft("keep my unfinished reply");
+  const option = (label: string, token: string, questionId: string, text = label) => ({ id: token, label,
+    execution: { type: "send-text" as const, text, reply: { threadId: "a", token, questionId } } });
+  const actions = [option("Yes", "aaaaaaaaaaaaaaaa", "first"),
+    option("Cancel this choice", "bbbbbbbbbbbbbbbb", "first", "Cancel only this question."),
+    option("Next", "cccccccccccccccc", "second")];
+  f.event({ name: "message", data: { operation: "send", messageId: "cancel-question", threadId: "a", sessionId: "session-a", leaseVersion: 1,
+    message: { title: "Codex", kind: "codex", body: [{ type: "markdown", text: "Proceed?" }], actions } } });
+  await f.controller.actMessage(actions[1]!);
+  await f.controller.actMessage(actions[0]!);
+  assert.deepEqual(sent, ["Cancel only this question."]);
+  assert.equal(f.controller.getSnapshot().drafts.a, "keep my unfinished reply");
+  assert.deepEqual(f.controller.getSnapshot().timelines.a!.find(item => item.id === "cancel-question")!.message.actions, [actions[2]]);
+});
+
 test("an expired option is a known refusal and does not revoke session access or claim an unknown delivery", async (t) => {
   const f = fixture({ send: async () => { throw new ApiError(409, "This option is no longer available. Reply with text instead.", "stale_option"); } });
   t.after(() => f.controller.dispose()); await open(f);

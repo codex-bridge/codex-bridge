@@ -56,7 +56,8 @@ test("short callbacks preserve full labels, bind session ownership and consume o
   let version = 1;
   const replies = new AssistantReplyService(() => version);
   const actions = replies.createActions(session, { role: "assistant", ...extractAssistantMessage(item)! });
-  assert.equal(actions.length, 4); assert.deepEqual(actions.map(action => action.label), ["Go", "Next", "Brief", "Detailed"]);
+  assert.equal(actions.length, 7); assert.deepEqual(actions.map(action => action.label),
+    ["Go", "Next", "Cancel this choice", "Brief", "Detailed", "Cancel this choice", "Cancel this choice"]);
   const token = parseAssistantReplyCallback(actions[0]!.callback)!;
   assert.equal(token.length, 16);
   assert.equal(replies.resolve(token, session.id, "chat").text, "Go");
@@ -64,8 +65,8 @@ test("short callbacks preserve full labels, bind session ownership and consume o
   assert.throws(() => replies.resolve(token, session.id, "another-chat"));
   version++; assert.throws(() => replies.resolve(token, session.id, "chat")); version--;
   replies.consume(token, session.id, "chat");
-  for (const action of actions.slice(0, 2)) assert.throws(() => replies.resolve(parseAssistantReplyCallback(action.callback)!, session.id, "chat"));
-  assert.equal(replies.resolve(parseAssistantReplyCallback(actions[2]!.callback)!, session.id, "chat").text, "Brief");
+  for (const action of actions.slice(0, 3)) assert.throws(() => replies.resolve(parseAssistantReplyCallback(action.callback)!, session.id, "chat"));
+  assert.equal(replies.resolve(parseAssistantReplyCallback(actions.find(action => action.label === "Brief")!.callback)!, session.id, "chat").text, "Brief");
   const long = "A long choice 😀 ".repeat(100);
   const longActions = replies.createActions(session, { role: "assistant", ...extractAssistantMessage({ ...item,
     questions: [{ title: "Long choice", options: [long] }] })! });
@@ -73,6 +74,33 @@ test("short callbacks preserve full labels, bind session ownership and consume o
   assert.equal(replies.resolve(parseAssistantReplyCallback(longActions[0]!.callback)!, session.id, "chat").text, long);
   replies.createActions(session, { role: "assistant", sourceItemId: item.id, text: "Blocked" });
   assert.throws(() => replies.resolve(parseAssistantReplyCallback(longActions[0]!.callback)!, session.id, "chat"));
+});
+
+test("cancelling one asynchronous question invalidates its choices and keeps other questions answerable", async t => {
+  const store = new BridgeStore(":memory:"); t.after(() => store.close());
+  const session = await store.upsertDiscoveredSession({ telegramChatId: "chat", codexThreadId: "t", pathKey: "/work" });
+  const replies = new AssistantReplyService(() => 1);
+  const actions = replies.createActions(session, { role: "assistant", ...extractAssistantMessage(item)! });
+  const cancellations = actions.filter(action => action.label === "Cancel this choice");
+  assert.equal(cancellations.length, 3, "free-text questions can also be cancelled");
+  const cancel = cancellations[0]!;
+  const token = parseAssistantReplyCallback(cancel.callback)!;
+  assert.equal(replies.resolve(token, session.id, "chat").text,
+    'Cancel this choice for question 1: "Choose direction".\nNo option is selected or approved. This cancels only this choice, not the overall task.');
+  assert.ok(Buffer.byteLength(cancel.callback) <= 64);
+  assert.equal(cancel.sameRowAsPrevious, undefined, "cancellation has its own Telegram row");
+  assert.equal(cancel.style, undefined, "a skipped choice is not a task interruption");
+  assert.throws(() => replies.consume(token, session.id, "other"));
+  replies.consume(token, session.id, "chat");
+  for (const action of actions.filter(action => action.group === "Choose direction")) {
+    assert.throws(() => replies.resolve(parseAssistantReplyCallback(action.callback)!, session.id, "chat"));
+  }
+  assert.equal(replies.resolve(parseAssistantReplyCallback(actions.find(action => action.label === "Brief")!.callback)!, session.id, "chat").text, "Brief");
+  assert.match(replies.resolve(parseAssistantReplyCallback(cancellations[2]!.callback)!, session.id, "chat").text, /question 3: "Any notes\?"/);
+  const renewed = replies.createActions(session, { role: "assistant", ...extractAssistantMessage(item)! });
+  const stale = parseAssistantReplyCallback(renewed.find(action => action.label === "Cancel this choice")!.callback)!;
+  replies.clear();
+  assert.throws(() => replies.resolve(stale, session.id, "chat"));
 });
 
 test("three renderers share choice text and grouping while history and cache remain non-interactive", async (t) => {
@@ -83,7 +111,7 @@ test("three renderers share choice text and grouping while history and cache rem
   assert.deepEqual(spec.actions, [], "history presentation does not recreate live choices");
   spec.actions = new AssistantReplyService(() => 1).createActions(session, message);
   const telegram = renderTelegramMessageSpec(spec);
-  assert.deepEqual(telegram.keyboard!.inline_keyboard.map(row => row.map(button => button.text)), [["Go", "Next"], ["Brief", "Detailed"]]);
+  assert.deepEqual(telegram.keyboard!.inline_keyboard.map(row => row.map(button => button.text)), [["Go", "Next"], ["Cancel this choice"], ["Brief", "Detailed"], ["Cancel this choice"], ["Cancel this choice"]]);
   assert.match(JSON.stringify(renderSlackMessageSpec("slack:T:C", spec, null)), /Choose direction/);
   const web = presentWebMessage(spec);
   assert.deepEqual(web.questions, questions);
@@ -111,7 +139,7 @@ test("choices survive explicit owner-turn transitions, but handoffs and disconne
   const replies = new AssistantReplyService(id => store.getSessionLease(id)?.version);
   const create = () => replies.createActions(session, { role: "assistant", ...extractAssistantMessage(item)! });
   let actions = create();
-  const first = parseAssistantReplyCallback(actions[0]!.callback)!, second = parseAssistantReplyCallback(actions[2]!.callback)!;
+  const first = parseAssistantReplyCallback(actions[0]!.callback)!, second = parseAssistantReplyCallback(actions.find(action => action.label === "Brief")!.callback)!;
   assert.equal(replies.preserveForTurnTransition(session.id, () => store.setSessionOwnerTurn(session.id, "123", "turn")), true);
   assert.equal(replies.resolve(first, session.id, "123").text, "Go");
   assert.equal(replies.preserveForTurnTransition(session.id, () => store.clearSessionOwnerTurn(session.id, "turn")), true);
@@ -146,7 +174,7 @@ test("live notification delivery attaches choices once and keeps async questions
     sendTranscriptMessage: (session, message, thread) => operations.sendTranscriptMessage(session, message, thread) });
   const live = extractCompletedAgentMessage({ method: "item/completed", params: { threadId: "t", item } })!;
   await service.handleCompletedAgentMessage(live); await service.handleCompletedAgentMessage(live);
-  assert.equal(sent.length, 1); assert.equal(sent[0]!.kind, "codex"); assert.equal(sent[0]!.actions.length, 4);
+  assert.equal(sent.length, 1); assert.equal(sent[0]!.kind, "codex"); assert.equal(sent[0]!.actions.length, 7);
   const old = parseAssistantReplyCallback(sent[0]!.actions[0]!.callback)!;
   await service.handleCompletedAgentMessage({ ...live, questions: [{ title: "Updated choice", options: ["Different"] }] });
   assert.equal(sent.length, 2, "changed questions are not deduped by identical text");

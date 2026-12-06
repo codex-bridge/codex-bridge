@@ -32,18 +32,22 @@ export class AssistantReplyService {
     const questions = assistantPresentation(message).questions;
     if (!questions) return [];
     const tokens = new Set<string>();
-    const actions = questions.flatMap(question => {
+    const actions = questions.flatMap((question, questionIndex) => {
       const group = new Set<string>();
       const questionId = randomBytes(12).toString("base64url");
-      return (question.options ?? []).map((text, index) => {
+      const create = (label: string, text: string, sameRowAsPrevious = false): ActionSpec => {
         const token = randomBytes(12).toString("base64url");
         tokens.add(token); group.add(token);
         this.replies.set(token, { sessionId: session.id, threadId: session.codexThreadId,
           sourceId: session.telegramChatId, leaseVersion: this.readLeaseVersion(session.id), text, group });
-        return { ...userTextAction(`reply-${token}`, text, `reply:${token}`, text, question.title),
+        return { ...userTextAction(`reply-${token}`, label, `reply:${token}`, text, question.title),
           execution: { type: "send-text" as const, text, reply: { threadId: session.codexThreadId, token, questionId } },
-          ...(index ? { sameRowAsPrevious: true } : {}) };
-      });
+          ...(sameRowAsPrevious ? { sameRowAsPrevious: true } : {}) };
+      };
+      return [
+        ...(question.options ?? []).map((text, index) => create(text, text, index > 0)),
+        create("Cancel this choice", `Cancel this choice for question ${questionIndex + 1}: ${JSON.stringify(question.title)}.\nNo option is selected or approved. This cancels only this choice, not the overall task.`)
+      ];
     });
     this.messages.set(key, tokens);
     while (this.messages.size > 256) this.removeMessage(this.messages.keys().next().value!);
