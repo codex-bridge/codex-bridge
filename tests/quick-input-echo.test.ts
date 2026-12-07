@@ -37,6 +37,9 @@ for (const source of ["telegram:-1:10", "slack:T:C:1.0001"]) test(`production qu
   assert.equal((await service.handleIncomingUserText(input)).routed, true);
   assert.equal((await service.handleIncomingUserText(input)).routed, true);
   assert.equal((await service.handleIncomingUserText({ ...input, telegramMessageId: "click-2", text: "next" })).routed, true);
+  await new Promise(setImmediate);
+  assert.equal(writes[0]!.spec.kind, "user", "the first visible message is the input, before Preparing/Working");
+  assert.ok(writes.some(w => w.spec.kind === "working"));
   const echoed = writes.filter(w => w.spec.kind === "user");
   assert.deepEqual(calls, ["go", "next"]);
   assert.deepEqual(echoed.map(w => [w.source, w.spec.title, w.spec.body]), [
@@ -55,6 +58,32 @@ test("preflight rejection does not create a quick-input echo", async t => {
   assert.equal(result.routed, false);
   assert.equal(result.prompt?.kind, "error");
   assert.equal(await store.getActiveSession("123"), null);
+});
+
+for (const reject of [false, true]) test(`slow configuration ${reject ? "rejection" : "success"} never publishes Working before input`, async t => {
+  const store = new BridgeStore(":memory:"), writes: MessageSpec[] = [];
+  let entered!: () => void, release!: () => void;
+  const started = new Promise<void>(resolve => { entered = resolve; });
+  const blocked = new Promise<void>(resolve => { release = resolve; });
+  const service = new BridgeService(testConfig(":memory:"), store, {
+    readCodexConfigSnapshot: async () => { entered(); await blocked; if (reject) throw new Error("401 INVALID_API_KEY"); return {}; },
+    sendTurn: async () => { assert.equal(writes[0]!.kind, "user"); return { turnId: "turn" }; }
+  } as never);
+  t.after(async () => { release(); await service.shutdown(); store.close(); });
+  service.registerMessageTransport({ name: "test", canHandle: chat => chat === "123",
+    sendMessageSpec: async (_chat, spec) => { writes.push(spec); return { message_id: String(writes.length) }; },
+    sendMessage: async () => { throw new Error("expected structured output"); }, editMessageText: async () => true,
+    clearMessageActions: async () => true, deleteMessage: async () => true, sendTyping: async () => {} });
+  const session = await store.upsertDiscoveredSession({ telegramChatId: "123", codexThreadId: "thread", pathKey: "/project" });
+  await store.setActiveSession("123", session.id); store.claimSession(session.id, "123");
+  (service as unknown as { runtimeState: string }).runtimeState = "connected";
+  const pending = service.handleIncomingUserText({ telegramChatId: "123", telegramMessageId: "click", text: "go", echoUserInput: true });
+  await started; await new Promise(setImmediate);
+  assert.deepEqual(writes, [], "configuration checks do not create a premature status or input bubble");
+  release(); const result = await pending; await new Promise(setImmediate);
+  assert.equal(result.routed, !reject);
+  if (reject) { assert.equal(result.prompt?.kind, "error"); assert.deepEqual(writes, []); }
+  else { assert.equal(writes[0]!.kind, "user"); assert.ok(writes.some(w => w.kind === "working")); }
 });
 
 for (const failEcho of [false, true]) test(`input routing handles local echo ${failEcho ? "failure" : "success"} without duplicating a stale-steer fallback`, async t => {

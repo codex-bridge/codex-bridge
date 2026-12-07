@@ -390,13 +390,15 @@ export class StatusLifecycleService {
     contextUsage = this.deps.getContextUsage?.(session.codexThreadId) ?? null
   ): MessageSpec {
     const stage = label.trim() || "Working";
+    const status = stage === "Working" ? "Working" : `Working · ${stage}`;
+    const showRecent = recent && recent !== stage;
     return createMessage({
       kind: "working",
       titleLabel: "Codex",
       session: { id: session.id, directory: this.deps.getSessionDirectory(session) },
       body: [
-        { type: "text", text: `Working · ${stage} · ${formatElapsed(now - startedAt)}` },
-        ...(recent ? [{ type: "text" as const, text: `Recent: ${recent}` }] : []),
+        { type: "text", text: `${status} · ${formatElapsed(now - startedAt)}` },
+        ...(showRecent ? [{ type: "text" as const, text: `Recent: ${recent}` }] : []),
         ...(detail ? [{ type: "text" as const, text: detail }] : []),
         ...(queueCount > 0 ? [{ type: "text" as const, text: `Queued: ${queueCount}` }] : []),
         ...(contextUsage ? [{ type: "text" as const, tone: "muted" as const, text: contextUsage }] : [])

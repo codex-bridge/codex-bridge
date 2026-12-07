@@ -123,7 +123,7 @@ test("shared Working windows keep ordered changes, including a return to the dis
   assert.equal(f.edits.length, 0);
   t.mock.timers.tick(1); await settleStatus(f);
   const text = renderLegacyMessage(f.edits[0]!.spec);
-  assert.match(text, /Working · Working · 30s/);
+  assert.match(text, /Working · 30s/);
   assert.match(text, /Recent: Thinking → Running command → Thinking → Working/);
   t.mock.timers.tick(60_000); await settleStatus(f);
   assert.equal(f.edits.length, 1, "no changes means no polling writes");
@@ -154,7 +154,8 @@ test("Done includes only changes not acknowledged by earlier successful updates"
   await f.lifecycle.setSessionStatus(session, "Working");
   await f.lifecycle.setSessionStatus(session, "Thinking");
   t.mock.timers.tick(30_000); await settleStatus(f);
-  assert.match(renderLegacyMessage(f.edits[0]!.spec), /Recent: Thinking/);
+  assert.match(renderLegacyMessage(f.edits[0]!.spec), /Working · Thinking/);
+  assert.doesNotMatch(renderLegacyMessage(f.edits[0]!.spec), /Recent:/, "a single observation duplicates the current stage");
   await f.lifecycle.setSessionStatus(session, "Running command");
   await f.lifecycle.clearSessionStatus(session);
   const text = renderLegacyMessage(f.edits.at(-1)!.spec);
@@ -260,7 +261,7 @@ test("a refresh queued during delivery cannot restore an older state over a newe
   f.setEdit(async () => true);
   t.mock.timers.tick(30_000); await settleStatus(f);
   assert.match(renderLegacyMessage(f.edits.at(-1)!.spec), /Working · Waiting · 1m 0s/);
-  assert.match(renderLegacyMessage(f.edits.at(-1)!.spec), /Recent: Waiting/);
+  assert.doesNotMatch(renderLegacyMessage(f.edits.at(-1)!.spec), /Recent:/, "the current Waiting stage is already visible");
 });
 
 test("queue-only changes refresh Working through the same interval", async t => {
@@ -592,7 +593,8 @@ test("Preparing creates one panel without controls and activates immediately bef
   preparing.finish(true); await settleStatus(f);
   assert.equal(f.sent.length, 1); assert.equal(f.edits.length, 1);
   assert.equal(f.edits[0]!.id, "status-1");
-  assert.match(renderLegacyMessage(f.edits[0]!.spec), /Working · Working · 0s/);
+  assert.match(renderLegacyMessage(f.edits[0]!.spec), /Working · 0s/);
+  assert.doesNotMatch(renderLegacyMessage(f.edits[0]!.spec), /Recent: Working/);
   assert.deepEqual(f.edits[0]!.spec.actions.map(action => action.callback), ["quick:interrupt"]);
   await f.lifecycle.setSessionStatus(session, "Thinking");
   await f.lifecycle.setSessionStatus(session, "Running command");

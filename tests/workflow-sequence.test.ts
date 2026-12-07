@@ -98,7 +98,7 @@ test("Compact completion keeps the running turn on the same Working card until t
     item: { id: "compact", type: "contextCompaction" } } });
   const compactFinish = f.edits.at(-1)!;
   assert.equal(compactFinish.id, original.id);
-  assert.match(renderLegacyMessage(compactFinish.spec), /Working · Working/);
+  assert.match(renderLegacyMessage(compactFinish.spec), /Working · \d/);
   assert.ok(!f.edits.some(w => /Working · Done/.test(renderLegacyMessage(w.spec))));
   await f.called("after-compact");
   assert.equal(f.sent.filter(w => w.spec.kind === "working").length, 1);

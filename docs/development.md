@@ -90,6 +90,8 @@ and built frontend; never reuse a production database for this fixture.
 Slack and Telegram Go / Next buttons request a local user-input echo. After
 preflight and configuration checks, the normal input route displays a standalone
 `User` transcript block in the original conversation before issuing start/steer.
+Local Preparing/Working starts only after these checks and the input echo, so it
+cannot precede the button's User record; rejected checks create neither panel.
 The shared transcript renderer supplies the directory and Markdown body; this
 message is not activity and closes a preceding Worklog/Status group. Ordinary
 typed messages and Web's existing optimistic user bubble do not request this echo.
@@ -314,6 +316,9 @@ this interval and idle/background admission immediately, retaining bounded publi
 error details such as an overload reason alongside the reconnect message. Normal
 changes start a new interval after a confirmed delivery; unchanged observations
 do not move its deadline. Physical write queues and platform budgets still apply.
+The generic stage renders once (`Working · 2s`); specific stages retain the
+`Working · Thinking · 2s` form. Recent is omitted when its sole text already equals
+the current stage. Ordered transitions and error details remain visible.
 
 Codex 0.172.0 release builds hide the first Responses WebSocket retry notification.
 Bridge cannot display an error it never receives and does not read Codex logs or

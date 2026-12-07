@@ -153,9 +153,7 @@ export class IncomingTurnService {
         await this.deps.refreshSessionStatus(routedSession);
         return { routed: true };
       }
-      const preparation = !activeTurnId ? this.deps.beginPreparation(
-        { ...routedSession, telegramChatId: input.telegramChatId }, options?.assertCurrent
-      ) : null;
+      let preparation: StatusPreparation | null = null;
       let started = false;
       let fileContext: FileDeliveryContext | undefined;
       try {
@@ -215,6 +213,9 @@ export class IncomingTurnService {
           }
           options?.assertCurrent();
         }
+        if (!activeTurnId) preparation = this.deps.beginPreparation(
+          { ...routedSession, telegramChatId: input.telegramChatId }, options?.assertCurrent
+        );
         fileContext = this.deps.fileDelivery?.prepare(routedSession, input.telegramChatId, activeTurnId);
         const additionalContext = () => fileContext ? { "bridge.file-delivery": { value: fileContext.instruction, kind: "application" as const } } : undefined;
         try {

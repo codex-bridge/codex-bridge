@@ -2659,7 +2659,7 @@ test("working status renders with a session header", async () => {
       detailMode: null
     });
 
-    assert.match(sentMessages[0] ?? "", /^Codex · \/workspace\/project\nWorking · Working · \d+s$/);
+    assert.match(sentMessages[0] ?? "", /^Codex · \/workspace\/project\nWorking · \d+s$/);
     assert.doesNotMatch(sentMessages[0] ?? "", /Model:/);
     assert.doesNotMatch(sentMessages[0] ?? "", /\/interrupt/);
     assert.deepEqual(sentCallbacks, ["quick:interrupt"]);
