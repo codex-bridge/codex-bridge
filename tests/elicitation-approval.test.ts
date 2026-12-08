@@ -12,14 +12,19 @@ const session = {
   codexThreadId: "thread-1"
 } as SessionRecord;
 
-function approvalServiceFixture() {
+function approvalServiceFixture(shared = false) {
+  const decisions: unknown[] = [];
   const resolutions: Array<{ requestId: string; action: string; method: string | null }> = [];
   const messages: MessageSpec[] = [];
   const service = new NotificationApprovalService({
     appendWorkflowMessage: (_session, operation) => operation(),
-    store: {} as never,
+    store: {
+      createOrReplacePendingDecision: async (input: unknown) => { decisions.push(input); return { id: "decision-1", ...(input as object) }; },
+      getActiveSession: async () => session
+    } as never,
     codexClient: {
       isApprovalPending: () => true,
+      isSharedDaemon: () => shared,
       resolveApproval: async (requestId: string, action: string, method: string | null) => {
         resolutions.push({ requestId, action, method });
       }
@@ -34,7 +39,7 @@ function approvalServiceFixture() {
     syncBatchDecisionMessage: async () => undefined,
     sendLongSpec: async (_chatId, message) => { messages.push(message); }
   });
-  return { service, resolutions, messages };
+  return { service, resolutions, messages, decisions };
 }
 
 function mcpRequest(input: Partial<AppServerApprovalRequest>): AppServerApprovalRequest {
@@ -118,3 +123,16 @@ test("app-server approval extraction retains mode but not verification challenge
   assert.equal(approvals[0]?.elicitationMode, "openai/userVerification");
   assert.doesNotMatch(JSON.stringify(approvals[0]), /secret-challenge-value/);
 });
+
+for (const shared of [false, true]) {
+  test(`Router confirmation never auto-accepts (shared=${shared})`, async () => {
+    const fixture = approvalServiceFixture(shared);
+    await fixture.service.handleApprovalRequest(mcpRequest({
+      elicitationMode: "form", requiresUserInput: false,
+      title: "[AppIO Router approval]\nUpstream: fake\nTool: write"
+    }));
+    assert.deepEqual(fixture.resolutions, []);
+    assert.equal(fixture.decisions.length, 1);
+    assert.equal((fixture.decisions[0] as { requiresUserInput: boolean }).requiresUserInput, true);
+  });
+}

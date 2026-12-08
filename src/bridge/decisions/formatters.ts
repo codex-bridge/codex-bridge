@@ -53,17 +53,18 @@ export function createDecisionMessageSpec(
   );
   if (decision.kind === "mcpServer/elicitation/request") {
     const fields = decision.requiresUserInput ? getDecisionRequestedFields(decision) : [];
+    const routerForm = decision.title.includes("[AppIO Router approval]\n");
     return { ...createMessage({
       kind: "decision",
       titleLabel: decisionTerminalLabel(decision) ?? (decision.requiresUserInput ? "MCP Input Required" : "MCP Approval Required"),
       session: { id: session.id, directory: directory },
       body: [
-        { type: "text", text: truncateDecisionText(decision.title, 400) },
+        { type: "text", text: routerForm ? decision.title : truncateDecisionText(decision.title, 400) },
         { type: "field", label: "Reason", value: truncateDecisionText(
           reason ?? (decision.requiresUserInput
             ? "MCP tool needs structured input before Codex can continue."
             : "MCP tool requires explicit approval before Codex can continue."),
-          700
+          routerForm ? Number.MAX_SAFE_INTEGER : 700
         ) },
         ...(fields.length > 0 ? [{ type: "field" as const, label: "Expected fields", value: fields.join(", ") }] : []),
         ...decisionTerminalStatus(decision),

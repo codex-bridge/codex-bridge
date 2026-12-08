@@ -137,3 +137,31 @@ turn, approval and restore scenarios in an isolated environment; passing a
 method inventory alone is insufficient. See [development](development.md) and
 [probe and fixture behavior](../scripts/probes/README.md) for the maintained
 commands and synthetic test entry points.
+
+## Router form approvals (isolated 0.174.0 evidence)
+
+Router-prefixed forms always require human structured input, including a prefilled
+request on nonshared transport. The marker is a conservative routing guard, not
+an authentication claim. Existing unmarked prefilled nonshared forms retain their
+previous auto-accept behavior. The normal decision card retains the upstream,
+tool, target/impact message and restricted schema options. Approval logs omit MCP
+form payloads and responses; no persisted schema or database migration was added.
+
+The opt-in `tests/native-router-elicitation.test.ts` connects the real Bridge
+client and decision services to an isolated native Codex App Server. It uses a
+temporary CODEX_HOME, in-memory database, synthetic Router upstream and an offline
+model endpoint. It runs no model turn or real chat delivery. Build Router first,
+then run from this repository:
+
+```bash
+APPIO_ROUTER_TEST_ROOT=/absolute/path/to/appio-test/workspaces/mcp-router \
+  node --import tsx --test tests/native-router-elicitation.test.ts
+```
+
+Eight scenarios cover standard/stateless Accept, Decline and Cancel plus two
+concurrent threads answered in reverse order. Wrong-session and duplicate input
+are rejected, and waiting does not auto-approve. The test skips unless explicitly
+configured; a skipped ordinary suite is not native acceptance evidence. This does
+not certify real Google authorization/document permissions, every schema/client,
+real Telegram/Slack UI delivery or the running shared daemon. No production
+service restart or Google integration is part of this development change.

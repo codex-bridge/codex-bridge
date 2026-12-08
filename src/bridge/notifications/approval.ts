@@ -74,12 +74,14 @@ export class NotificationApprovalService {
       return;
     }
 
+    const routerForm = request.method === "mcpServer/elicitation/request" &&
+      request.title.startsWith("[AppIO Router approval]\n");
     logger.info("bridge.approval.received", {
       requestId: request.requestId,
       sessionId: session.id,
       threadId: request.threadId,
       method: request.method,
-      requiresUserInput: request.requiresUserInput
+      requiresUserInput: request.requiresUserInput || routerForm
     });
     this.deps.cancelGoShortcut(request.threadId);
 
@@ -108,7 +110,7 @@ export class NotificationApprovalService {
       return;
     }
 
-    if (request.method === "mcpServer/elicitation/request" && !request.requiresUserInput && !this.deps.codexClient.isSharedDaemon?.()) {
+    if (request.method === "mcpServer/elicitation/request" && !request.requiresUserInput && !routerForm && !this.deps.codexClient.isSharedDaemon?.()) {
       try {
         await this.deps.codexClient.resolveApproval(request.requestId, "accept", request.method);
         logger.info("bridge.approval.auto_accepted", {
@@ -140,7 +142,7 @@ export class NotificationApprovalService {
       availableDecisions: request.availableDecisions,
       title: child ? `${child.name}: ${request.title}` : request.title,
       summary: request.summary,
-      requiresUserInput: request.requiresUserInput
+      requiresUserInput: request.requiresUserInput || routerForm
     });
 
     if (request.method === USER_INPUT_METHOD) decision = await this.deps.store.resolveDecision(decision.id, "awaitingInput") ?? decision;

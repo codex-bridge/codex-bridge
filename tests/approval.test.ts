@@ -34,3 +34,9 @@ test("requires MCP JSON input when schema fields are requested", () => {
   assert.deepEqual(extractRequestedFieldNames(params), ["memory_name"]);
   assert.equal(mcpRequestRequiresUserInput(params), true);
 });
+
+test("Router form requires human input even when Codex tool metadata says prefilled", () => {
+  assert.equal(mcpRequestRequiresUserInput({ message: "[AppIO Router approval]\nUpstream: fake\nTool: write",
+    _meta: { codex_approval_kind: "mcp_tool_call", tool_params: { dangerous: true } },
+    requestedSchema: { type: "object", properties: {} } }), true);
+});

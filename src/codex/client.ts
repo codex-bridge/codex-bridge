@@ -1041,7 +1041,7 @@ export class CodexAppServerClient {
                 scope: action === "acceptForSession" ? "session" : "turn"
               }
             : action;
-    logger.info("codex.approval.resolve", { requestId, action, method, result });
+    logger.info("codex.approval.resolve", { requestId, action, method, ...(method === "mcpServer/elicitation/request" ? {} : { result }) });
     this.approvalTokens.delete(requestId);
     await this.connection.sendResponse(approval.id, result);
   }
@@ -1176,7 +1176,7 @@ export class CodexAppServerClient {
         logger.warn("codex.approval.request_missing_thread", {
           id: request.id,
           method: request.method,
-          params
+          ...(request.method === "mcpServer/elicitation/request" ? {} : { params })
         });
         return;
       }
@@ -1215,8 +1215,7 @@ export class CodexAppServerClient {
         requestId: approval.requestId,
         threadId: approval.threadId,
         method: approval.method,
-        title: approval.title,
-        summary: approval.summary,
+        ...(request.method === "mcpServer/elicitation/request" ? {} : { title: approval.title, summary: approval.summary }),
         paramsKeys: Object.keys(params).filter((key) =>
           !["challenge", "signature", "proof"].includes(key.toLowerCase())
         )

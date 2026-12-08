@@ -132,6 +132,9 @@ export function buildApprovalSummary(method: string, params: Record<string, unkn
     const toolName = extractMcpToolName(params);
     const parts = [
       firstString(params.description, params.detail),
+      ...(isRouterElicitation(params) ? [
+        "Router form: " + JSON.stringify(asRecord(params.requestedSchema) ?? {})
+      ] : []),
       toolName ? `tool: ${toolName}` : undefined,
       fieldNames.length > 0 ? `fields: ${fieldNames.join(", ")}` : undefined,
       firstString(params.url) ? `url: ${firstString(params.url)}` : undefined
@@ -283,7 +286,13 @@ export function extractRequestedFieldNames(value: unknown): string[] {
   return [...collected];
 }
 
+export function isRouterElicitation(params: Record<string, unknown>): boolean {
+  // A conservative marker survives Codex's native translation even if MCP metadata is dropped.
+  return typeof params.message === "string" && params.message.startsWith("[AppIO Router approval]\n");
+}
+
 export function mcpRequestRequiresUserInput(params: Record<string, unknown>): boolean {
+  if (isRouterElicitation(params)) return true;
   const meta = asRecord(params._meta);
   if (firstString(meta?.codex_approval_kind) === "mcp_tool_call") {
     return false;
