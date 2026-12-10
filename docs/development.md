@@ -320,6 +320,14 @@ The generic stage renders once (`Working · 2s`); specific stages retain the
 `Working · Thinking · 2s` form. Recent is omitted when its sole text already equals
 the current stage. Ordered transitions and error details remain visible.
 
+Working terminal edits keep a fixed in-memory snapshot after active status cleanup.
+For transient delivery errors, Bridge retries only an existing message ID, at most
+three more times after delays of 5, 15 and 30 seconds. Elapsed time, Recent and context
+remain those of the original completion. A missing/forbidden message, known refusal,
+ownership change, new turn/status or shutdown stops retries; no replacement card is
+created. Authorization is checked again at physical delivery. Restart discards these
+snapshots, and this mechanism does not replay conversation replies.
+
 Codex 0.172.0 release builds hide the first Responses WebSocket retry notification.
 Bridge cannot display an error it never receives and does not read Codex logs or
 databases at runtime to infer retries. No retry countdown is guessed. For the next

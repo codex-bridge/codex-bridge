@@ -471,8 +471,8 @@ test("Telegram unchanged acknowledgement counts as a synchronized Working edit",
   assert.match(f.deps.statusMessageBySession.get(session.id)!.text, /Working · Thinking/);
 });
 
-test("a finalization timeout never sends another Working and the next turn starts fresh", async () => {
-  const f = fixture();
+test("a finalization timeout never sends another Working and the next turn starts fresh", async t => {
+  const f = fixture(); t.after(() => f.lifecycle.stop());
   await f.lifecycle.setSessionStatus(session, "Thinking");
   f.setEdit(async () => { throw new Error("request timeout"); });
   await f.lifecycle.clearSessionStatus(session);
@@ -481,6 +481,158 @@ test("a finalization timeout never sends another Working and the next turn start
   assert.equal(f.deps.statusMessageBySession.size, 0);
   await f.lifecycle.setSessionStatus(session, "Working");
   assert.equal(f.sent.length, 2);
+});
+
+test("terminal retries keep the same Working ID and frozen elapsed, Recent and context", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 100_000 });
+  const f = fixture(); t.after(() => f.lifecycle.stop());
+  let context = "Context 40% used";
+  f.deps.getContextUsage = () => context;
+  await f.lifecycle.setSessionStatus(session, "Working");
+  await f.lifecycle.setSessionStatus(session, "Thinking");
+  await f.lifecycle.setSessionStatus(session, "Running command");
+  t.mock.timers.tick(3_000);
+  f.setEdit(async () => { throw { error_code: 502, description: "Bad Gateway" }; });
+  await f.lifecycle.clearSessionStatus(session);
+  const snapshot = structuredClone(f.edits[0]!.spec);
+  assert.match(renderLegacyMessage(snapshot), /Done · 3s\nRecent: Thinking → Running command/);
+  assert.equal(f.deps.statusMessageBySession.size, 0, "retry snapshot survives active-state cleanup");
+  context = "Context 99% used";
+  t.mock.timers.tick(4_999); await settleStatus(f);
+  assert.equal(f.edits.length, 1);
+  f.setEdit(async () => true);
+  t.mock.timers.tick(1); await settleStatus(f);
+  assert.deepEqual(f.edits.map(edit => edit.id), ["status-1", "status-1"]);
+  assert.deepEqual(f.edits[1]!.spec, snapshot);
+  t.mock.timers.tick(120_000); await settleStatus(f);
+  assert.equal(f.edits.length, 2);
+  assert.equal(f.sent.length, 1);
+});
+
+test("terminal delivery retries at 5, 15 and 30 seconds and then abandons the known ID", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 100_000 });
+  const f = fixture(); t.after(() => f.lifecycle.stop());
+  await f.lifecycle.setSessionStatus(session, "Thinking");
+  f.setEdit(async () => { throw new Error("request timeout"); });
+  await f.lifecycle.clearSessionStatus(session);
+  let attempts = 1;
+  for (const delay of [5_000, 15_000, 30_000]) {
+    t.mock.timers.tick(delay - 1); await settleStatus(f);
+    assert.equal(f.edits.length, attempts);
+    t.mock.timers.tick(1); await settleStatus(f);
+    assert.equal(f.edits.length, ++attempts);
+  }
+  t.mock.timers.tick(120_000); await settleStatus(f);
+  assert.equal(f.edits.length, 4);
+  assert.equal(f.sent.length, 1);
+});
+
+for (const rejection of [false, { error_code: 400, description: "message to edit not found" },
+  { error_code: 403, description: "Forbidden" }, { data: { error: "missing_scope" } },
+  { error_code: 400, description: "message is not modified" }]) {
+  test(`terminal delivery never recreates or retries a known refusal: ${JSON.stringify(rejection)}`, async t => {
+    t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 100_000 });
+    const f = fixture(); t.after(() => f.lifecycle.stop());
+    await f.lifecycle.setSessionStatus(session, "Thinking");
+    f.setEdit(async () => { if (rejection === false) return false; throw rejection; });
+    await f.lifecycle.clearSessionStatus(session);
+    t.mock.timers.tick(120_000); await settleStatus(f);
+    assert.equal(f.edits.length, 1); assert.equal(f.sent.length, 1);
+  });
+}
+
+for (const change of ["owner", "turn", "preparation", "status", "stop"] as const) {
+  test(`terminal retry is cancelled after a change of ${change}`, async t => {
+    t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 100_000 });
+    const f = fixture(); t.after(() => f.lifecycle.stop());
+    let authorized = true;
+    f.deps.captureFinalizationContext = async () => ({ key: "lease-1", canSend: async () => authorized });
+    await f.lifecycle.setSessionStatus(session, "Thinking");
+    f.setEdit(async () => { throw new Error("request timeout"); });
+    await f.lifecycle.clearSessionStatus(session);
+    if (change === "owner") authorized = false;
+    if (change === "turn") await f.lifecycle.beginTurn(session, "new-turn", true);
+    if (change === "preparation") { f.lifecycle.beginPreparation(session, async () => true); await settleStatus(f); }
+    if (change === "status") await f.lifecycle.setSessionStatus(session, "Working");
+    if (change === "stop") await f.lifecycle.stop();
+    t.mock.timers.tick(120_000); await settleStatus(f);
+    assert.equal(f.edits.length, 1);
+  });
+}
+
+test("a new status queued during finalization cancels the retry after the preceding write fails", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 100_000 });
+  const f = fixture(); t.after(() => f.lifecycle.stop());
+  await f.lifecycle.setSessionStatus(session, "Thinking");
+  let fail!: () => void, entered!: () => void;
+  const ready = new Promise<void>(resolve => { entered = resolve; });
+  f.setEdit(() => new Promise<boolean>((_resolve, reject) => {
+    fail = () => reject(new Error("request timeout")); entered();
+  }));
+  const finishing = f.lifecycle.clearSessionStatus(session); await ready;
+  const next = f.lifecycle.setSessionStatus(session, "Working");
+  fail(); await finishing; await next;
+  t.mock.timers.tick(120_000); await settleStatus(f);
+  assert.equal(f.edits.length, 1);
+  assert.equal(f.deps.statusMessageBySession.get(session.id)?.messageId, "status-2");
+});
+
+test("runtime interruption retries the same Interrupted snapshot", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 100_000 });
+  const f = fixture(); t.after(() => f.lifecycle.stop());
+  await f.lifecycle.setSessionStatus(session, "Thinking");
+  f.setEdit(async () => { throw new Error("network timeout"); });
+  await f.lifecycle.clearAllSessionStatusMessages();
+  f.setEdit(async () => true);
+  t.mock.timers.tick(5_000); await settleStatus(f);
+  assert.equal(f.edits.length, 2);
+  assert.match(renderLegacyMessage(f.edits[1]!.spec), /Working · Interrupted/);
+  assert.deepEqual(f.edits[0], f.edits[1]);
+});
+
+test("a terminal retry waiting inside transport rechecks ownership before its physical edit", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 100_000 });
+  const f = fixture(); t.after(() => f.lifecycle.stop());
+  let authorized = true, release!: () => void;
+  f.deps.captureFinalizationContext = async () => ({ key: "lease-1", canSend: async () => authorized });
+  await f.lifecycle.setSessionStatus(session, "Thinking");
+  let attempts = 0, writes = 0;
+  const blocked = new Promise<void>(resolve => { release = resolve; });
+  f.deps.editMessageSpec = async (_source, _id, _spec, options) => {
+    if (++attempts === 1) throw new Error("request timeout");
+    await blocked;
+    if (options?.deliverySignal?.aborted || await options?.canSend?.() === false) return false;
+    writes++; return true;
+  };
+  await f.lifecycle.clearSessionStatus(session);
+  t.mock.timers.tick(5_000); await settleStatus(f);
+  assert.equal(attempts, 2);
+  authorized = false; release(); await settleStatus(f);
+  assert.equal(writes, 0);
+  t.mock.timers.tick(120_000); await settleStatus(f);
+  assert.equal(attempts, 2);
+});
+
+test("stop aborts a terminal retry waiting inside transport", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 100_000 });
+  const f = fixture(); t.after(() => f.lifecycle.stop());
+  await f.lifecycle.setSessionStatus(session, "Thinking");
+  let attempts = 0, aborted = false;
+  f.deps.editMessageSpec = async (_source, _id, _spec, options) => {
+    if (++attempts === 1) throw new Error("request timeout");
+    assert.ok(options?.deliverySignal);
+    await new Promise<void>(resolve => options.deliverySignal!.addEventListener("abort", () => {
+      aborted = true; resolve();
+    }, { once: true }));
+    assert.equal(await options.canSend?.(), false);
+    return false;
+  };
+  await f.lifecycle.clearSessionStatus(session);
+  t.mock.timers.tick(5_000); await settleStatus(f);
+  await f.lifecycle.stop();
+  assert.equal(aborted, true);
+  t.mock.timers.tick(120_000); await settleStatus(f);
+  assert.equal(attempts, 2);
 });
 
 test("Working omits Thinking summaries on every transport while recovery detail stays literal", async t => {

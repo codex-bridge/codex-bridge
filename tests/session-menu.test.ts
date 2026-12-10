@@ -2669,6 +2669,32 @@ test("working status renders with a session header", async () => {
   }
 });
 
+for (const handoff of [false, true]) test(`Working terminal retry respects the Bridge lease (handoff=${handoff})`, async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 100_000 });
+  const store = new BridgeStore(":memory:");
+  const service = new BridgeService(testConfig(":memory:"), store, {} as CodexAppServerClient);
+  t.after(async () => { await service.shutdown(); store.close(); });
+  let sends = 0, edits = 0;
+  service.registerMessageTransport({
+    name: "test", canHandle: () => true,
+    sendMessage: async () => ({ message_id: String(++sends) }),
+    editMessageText: async () => { if (++edits === 1) throw new Error("request timeout"); return true; },
+    deleteMessage: async () => true, clearMessageActions: async () => true, sendTyping: async () => {}
+  });
+  const session = await store.upsertDiscoveredSession({
+    telegramChatId: "chat", codexThreadId: "thread", pathKey: "/project"
+  });
+  await store.setActiveSession("chat", session.id); store.claimSession(session.id, "chat");
+  const status = service as unknown as { applyStatusUpdate(session: unknown, update: unknown): Promise<void> };
+  await status.applyStatusUpdate(session, { kind: "update", threadId: "thread", label: "Thinking" });
+  await status.applyStatusUpdate(session, { kind: "clear", threadId: "thread" });
+  assert.equal(edits, 1);
+  if (handoff) store.requestSessionHandoff(session.id, "other", true);
+  t.mock.timers.tick(5_000); await new Promise(setImmediate);
+  assert.equal(edits, handoff ? 1 : 2);
+  assert.equal(sends, 1);
+});
+
 test("working status is finalized with elapsed time instead of deleted", async () => {
   const directory = await mkdtemp(join(tmpdir(), "codex-bridge-working-final-test-"));
   const databasePath = join(directory, "bridge.sqlite");
@@ -2710,6 +2736,7 @@ test("working status is finalized with elapsed time instead of deleted", async (
       latestActivityAt: Date.now()
     });
 
+    await store.setActiveSession("chat-1", session.id);
     const statusService = service as unknown as {
       applyStatusUpdate(
         session: unknown,
@@ -4178,6 +4205,7 @@ test("manual compact completion finalizes working status to Done", async () => {
       currentCwd: "/workspace/project",
       displayName: "compact test"
     });
+    await store.setActiveSession("chat-1", session.id);
     const statusService = service as unknown as {
       applyStatusUpdate(
         session: unknown,

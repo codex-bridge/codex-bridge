@@ -9,8 +9,9 @@ import { renderLegacyMessage } from "../messages/legacy-adapter.js";
 import type { MessageSpec } from "../messages/types.js";
 import { formatStatusDetailPreview } from "../renderers/progress.js";
 import { formatElapsed } from "./formatters.js";
-import type { BridgeMessageOptions, MessageRefreshPolicy } from "../transport.js";
+import type { ActivityDeliveryContext, BridgeMessageOptions, MessageRefreshPolicy } from "../transport.js";
 import { WorkingWindow, type WorkingUpdate } from "./working-window.js";
+import { WorkingFinalDelivery } from "./final-delivery.js";
 
 type StatusEntry = { messageId: string; text: string; contextUsage?: string | null };
 type StatusGeneration = { initialSendUncertain?: boolean };
@@ -26,6 +27,7 @@ type StatusRefresh = {
 };
 
 export type StatusLifecycleDependencies = {
+  captureFinalizationContext?: (session: SessionRecord) => Promise<ActivityDeliveryContext | null>;
   canDisplayTurn?: (session: SessionRecord, turnId: string) => Promise<boolean>;
   getRefreshPolicy?: (sourceId: string) => MessageRefreshPolicy | undefined;
   waitForBackgroundRefresh?: (sourceId: string, sessionId: string, signal: AbortSignal) => Promise<boolean>;
@@ -61,14 +63,20 @@ export class StatusLifecycleService {
   private readonly preparationTasks = new Set<Promise<void>>();
   private readonly idleRefreshes = new Map<string, { revision: number; operation: (signal: AbortSignal) => Promise<void>; controller: AbortController; task: Promise<void> }>();
   private stopped = false;
+  private readonly finalDelivery: WorkingFinalDelivery;
 
-  constructor(private readonly deps: StatusLifecycleDependencies) {}
+  constructor(private readonly deps: StatusLifecycleDependencies) {
+    this.finalDelivery = new WorkingFinalDelivery({ editMessageSpec: (...args) => deps.editMessageSpec(...args),
+      captureContext: session => deps.captureFinalizationContext?.(session)
+        ?? Promise.resolve({ key: session.id, canSend: async () => true }) });
+  }
 
   /** Native input is already visible. Foreign turns wait for their first delivered entry. */
   async beginTurn(session: SessionRecord, turnId: string, inputVisible: boolean): Promise<void> {
     const previous = this.turnDisplays.get(session.id);
     if (previous?.turnId === turnId && previous.session.telegramChatId === session.telegramChatId) return;
     if (previous) await this.clearSessionStatus(previous.session, "Interrupted");
+    this.finalDelivery.cancel(session.id);
     const nativeInput = this.visibleInputs.get(session.id) === session.telegramChatId;
     this.visibleInputs.delete(session.id);
     this.turnDisplays.set(session.id, { session, turnId, visible: inputVisible || nativeInput });
@@ -90,6 +98,7 @@ export class StatusLifecycleService {
   async stop(): Promise<void> {
     this.stopped = true;
     this.cancelRefreshes();
+    await this.finalDelivery.stop();
     await Promise.allSettled(this.deps.statusOpBySession.values());
     await Promise.allSettled([...this.idleRefreshes.values()].map(entry => entry.task));
     await Promise.allSettled(this.preparationTasks);
@@ -100,6 +109,7 @@ export class StatusLifecycleService {
     if (this.stopped || this.deps.statusMessageBySession.has(session.id) || this.preparations.has(session.id)) {
       return { finish: () => {} };
     }
+    this.finalDelivery.cancel(session.id);
     const entry = { canSend };
     this.visibleInputs.set(session.id, session.telegramChatId);
     this.preparations.set(session.id, entry);
@@ -172,6 +182,7 @@ export class StatusLifecycleService {
   private async updateSessionStatus(session: SessionRecord, request: StatusRefresh): Promise<void> {
     const { canRefresh, admissionSignal, activation } = request;
     if (this.stopped) return;
+    if (request.label !== undefined) this.finalDelivery.cancel(session.id);
     const refreshPolicy = this.deps.getRefreshPolicy?.(session.telegramChatId);
     const generation: StatusGeneration = this.generations.get(session.id) ?? {};
     const display = this.turnDisplays.get(session.id);
@@ -184,6 +195,8 @@ export class StatusLifecycleService {
     if (!eligible()) return;
     return this.runSessionStatusOp(session.id, async () => {
       if (!eligible()) return;
+      // A finalization ahead of this operation may only just have scheduled its retry.
+      if (request.label !== undefined) this.finalDelivery.cancel(session.id);
       // Resolve refresh-only work inside the serialized operation. A timer can
       // have been queued while a newer observation was still waiting for I/O.
       if (request.label === undefined && !this.windows.has(session.id)) return;
@@ -323,17 +336,11 @@ export class StatusLifecycleService {
       const now = Date.now();
       const startedAt = this.deps.statusStartedAtBySession.get(session.id) ?? now;
       try {
-        await this.deps.editMessageSpec(
-          session.telegramChatId,
+        await this.finalDelivery.finish(
+          session,
           existing.messageId,
           this.createSessionStatusMessageSpec(session, label, startedAt, now, "", 0, true, this.windows.get(session.id)?.summary() ?? "")
         );
-      } catch (error) {
-        if (classifyMessageEditError(error) !== "synced") logger.warn("bridge.status.finalize_failed", {
-          sessionId: session.id,
-          messageId: existing.messageId,
-          error: error instanceof Error ? error.message : String(error)
-        });
       } finally {
         this.clearStatusState(session.id);
       }
@@ -353,18 +360,12 @@ export class StatusLifecycleService {
       const now = Date.now();
       const startedAt = this.deps.statusStartedAtBySession.get(sessionId) ?? now;
       try {
-        await this.deps.editMessageSpec(
-          session.telegramChatId,
+        await this.finalDelivery.finish(
+          session,
           status.messageId,
           this.createSessionStatusMessageSpec(session, "Interrupted", startedAt, now, "Runtime connection closed before this status finished.", 0, true,
             this.windows.get(sessionId)?.summary() ?? "")
         );
-      } catch (error) {
-        if (classifyMessageEditError(error) !== "synced") logger.warn("bridge.status.interrupt_finalize_failed", {
-          sessionId,
-          messageId: status.messageId,
-          error: error instanceof Error ? error.message : String(error)
-        });
       } finally {
         this.clearStatusState(sessionId);
       }

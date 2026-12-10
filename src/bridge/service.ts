@@ -457,6 +457,7 @@ export class BridgeService {
         this.messageOperations.sendTelegramTextChunksAndGetLastMessage(chatId, chunks, options)
     });
     this.statusLifecycleService = new StatusLifecycleService({
+      captureFinalizationContext: session => this.captureActivityDeliveryContext(session.telegramChatId, session.id),
       canDisplayTurn: async (session, turnId) => {
         const route = store.getActiveTurnRoute(session.codexThreadId);
         const target = await this.notificationDeliveryTargets.resolve(session.codexThreadId);
