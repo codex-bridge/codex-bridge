@@ -7,6 +7,10 @@ or a browser. It runs beside Codex CLI, connects through the official
 Codex App Server protocol, and coordinates which client currently controls each
 session.
 
+![Telegram group with separate topics for Codex sessions. The Search API topic shows a worklog, test results and Go, Next and Help buttons.](docs/images/telegram-topics.png)
+
+*Simulated conversations with fictional projects. [Set up group topics](docs/telegram-setup.md#group-topics) to work on multiple sessions in parallel.*
+
 The project is designed for self-hosted, single-user or trusted-team use. Codex
 still owns authentication, models, permissions, skills, MCP servers, and project
 configuration. Bridge only adds more ways to reach the local runtime.
@@ -217,6 +221,10 @@ also lets you release ownership back to external Codex when Bridge permits it.
   Codex release reminders also appear before eligible Actions.
 
 ## Enable Telegram
+
+| Approve a command once | [Receive a file from Codex](docs/file-delivery.md) |
+| --- | --- |
+| ![Simulated approval to start a local test server, with Approve Once, Decline and Cancel options.](docs/images/telegram-approval.png) | ![Simulated request for release notes and the PDF returned in the same topic.](docs/images/telegram-file.png) |
 
 Use `.env` for direct starts or `.env.bridge` for PM2 and the Windows helpers.
 Follow [Telegram bot setup](docs/telegram-setup.md) for BotFather, chat IDs,

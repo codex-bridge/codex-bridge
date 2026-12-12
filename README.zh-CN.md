@@ -6,6 +6,10 @@ Codex Bridge 让你通过 Telegram 或浏览器继续使用同一批本地 Codex
 Session。它运行在 Codex CLI 旁边，通过官方 Codex App Server 协议通信，并
 协调当前由哪个客户端控制每个 Session。
 
+![Telegram 群里不同 Topic 分别操作各自的 Codex Session。搜索接口话题展示了工作汇总、测试结果和 Go、Next、Help 按钮。](docs/images/telegram-topics-zh.png)
+
+*图中使用虚构项目和模拟对话。可通过[设置群组 Topic](docs/telegram-setup.md#group-topics) 并行操作多个 Session。*
+
 项目面向自托管、单用户或可信团队环境。Codex 的登录、模型、权限、Skill、
 MCP Server 和项目配置仍由 Codex 管理；Bridge 只增加访问本地 Runtime 的
 入口。
@@ -199,6 +203,10 @@ Windows 保持 stdio。启动前提缺失时说明原因，不要静默更换连
   Codex 版本提醒也会出现在符合条件的 Actions 之前。
 
 ## 启用 Telegram
+
+| 仅批准本次命令 | [接收 Codex 发回的文件](docs/file-delivery.md) |
+| --- | --- |
+| ![模拟审批卡片，启动本地测试服务前可选择仅批准一次、拒绝或取消。](docs/images/telegram-approval-zh.png) | ![模拟文件回传，在同一 Topic 内请求发布说明并收到 PDF。](docs/images/telegram-file-zh.png) |
 
 直接启动时使用 `.env`，使用 PM2 或 Windows 服务脚本时使用 `.env.bridge`。
 [Telegram Bot 配置指南（英文）](docs/telegram-setup.md)介绍了 BotFather、
