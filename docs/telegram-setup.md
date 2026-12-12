@@ -1,8 +1,8 @@
 # Telegram setup
 
-This guide connects a Telegram bot to Codex Bridge. It assumes the repository
-is installed, Codex CLI is authenticated, and Bridge can already start with at
-least one entry enabled.
+This guide connects a Telegram bot to Codex Bridge. Install the dependencies,
+build Bridge and authenticate Codex CLI first. You can use Telegram alone
+without starting the Web workbench.
 
 ## 1. Create a bot
 
@@ -21,7 +21,8 @@ BotFather command configuration is optional.
 ## 2. Configure Bridge
 
 Direct starts load `.env`. The PM2 and Windows helpers load `.env.bridge`.
-Copy `.env.example` to the appropriate file, then set:
+For a new installation, copy `.env.example` to the appropriate file. For an
+existing installation, edit the current file in place. Set these values:
 
 ```dotenv
 TELEGRAM_BOT_TOKEN=<telegram-bot-token>
@@ -32,8 +33,7 @@ TELEGRAM_ALLOWED_CHAT_IDS=<optional-comma-separated-chat-ids>
 that can reach the bot is accepted. Multiple IDs are comma-separated. Private
 chat IDs are positive integers; group and supergroup IDs are commonly negative.
 
-The bot can run beside the Web or Slack adapters. To run Telegram without the
-Web workbench, set `WEB_ENABLED=false`.
+The bot can run alongside Web. For Telegram alone, set `WEB_ENABLED=false`.
 
 ## 3. Find and allow your chat ID
 
@@ -104,7 +104,7 @@ use the bot share these controls; topics are not per-user authorization boundari
 
 Conversation replies, visible activity, approval cards and Actions stay in the
 originating topic. Different sessions can work through different topics. Reusing
-one session across topics, private chat, Slack or Web follows the normal ownership
+one session across topics, private chat or Web follows the normal ownership
 handoff rules; switching selection does not redirect already accepted work.
 
 If a topic becomes unavailable or the bot loses permission, Bridge does not send
@@ -185,16 +185,15 @@ See [file delivery](file-delivery.md) for permissions and delivery outcomes.
 
 ## Workflow summaries
 
-Telegram shows Called, Edited and other visible workflow phases once they end,
-in their original sequence. Run blocks and their success/failure summaries are
-hidden; execution counts, failures and phase boundaries are still stored.
-Existing messages are not deleted.
+Telegram shows each workflow phase when it ends. Run shows execution statistics
+without the script text. Consecutive phases can share a Worklog card, with
+counts for earlier phases and details for the latest phase. Notices such as
+quota reminders keep their text in a separate Status card.
 
-Working remains available: status or queue-count changes are coalesced at a
-minimum twenty-second interval after confirmed delivery. The clock does not
-refresh on its own. Completion cancels pending changes and finalizes the panel
-without waiting for that interval, subject to write budgets. Typing is disabled.
-Slack and Web retain their live workflow display.
+Working combines routine status and queue-count changes at least 30 seconds
+apart after confirmed delivery. The clock does not refresh on its own.
+Completion finalizes the panel without waiting for that interval, subject to
+write budgets. Web retains its live workflow display.
 
 Replies, approvals, questions and Actions remain available. Successful automatic
 approval reviews are silent; review problems and unknown Guardian warnings stay
@@ -205,11 +204,9 @@ budgets; see [delivery policy](development.md#telegram-input-and-api-lifecycle).
 
 ## Voice and audio input
 
-Voice notes and audio files use the same transcription service as Slack. Configure
-`OPENAI_API_KEY` and optionally `AUDIO_TRANSCRIPTION_MODEL` (default:
-`gpt-4o-mini-transcribe`). `SLACK_AUDIO_TRANSCRIPTION_MODEL` remains a fallback
-for existing installations. This is an OpenAI transcription API call, separate
-from the Codex CLI login. Without a key, Bridge reports a configuration error in
+For voice notes and audio files, configure `OPENAI_API_KEY` and optionally
+`AUDIO_TRANSCRIPTION_MODEL` (default `gpt-4o-mini-transcribe`). Bridge calls
+the OpenAI transcription API separately from the Codex CLI login. Without a key, Bridge reports a configuration error in
 the original topic and does not submit an empty turn.
 
 OGG/Opus voice notes and supported MP3, MP4/M4A, WAV, FLAC and WebM containers are

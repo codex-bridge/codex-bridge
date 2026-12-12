@@ -36,8 +36,8 @@ corepack yarn web-dev:attach
 corepack yarn web-dev:stop
 ```
 
-It runs `web:watch` and `dev:watch` in separate tmux windows, disables Telegram
-and Slack, uses `workspaces/web-dev.sqlite`, and binds to `127.0.0.1:51049` by
+It runs `web:watch` and `dev:watch` in separate tmux windows, disables chat adapters,
+uses `workspaces/web-dev.sqlite`, and binds to `127.0.0.1:51049` by
 default. Override the listener with `WEB_DEV_HOST` or `WEB_DEV_PORT` before
 starting. The helper never uses PM2 or starts automatically after reboot.
 
@@ -87,7 +87,7 @@ and built frontend; never reuse a production database for this fixture.
 
 ## Quick-action user input
 
-Slack and Telegram Go / Next buttons request a local user-input echo. After
+Telegram Go / Next buttons request a local user-input echo. After
 preflight and configuration checks, the normal input route displays a standalone
 `User` transcript block in the original conversation before issuing start/steer.
 Local Preparing/Working starts only after these checks and the input echo, so it
@@ -95,9 +95,7 @@ cannot precede the button's User record; rejected checks create neither panel.
 The shared transcript renderer supplies the directory and Markdown body; this
 message is not activity and closes a preceding Worklog/Status group. Ordinary
 typed messages and Web's existing optimistic user bubble do not request this echo.
-Slack identifies callbacks by their trigger ID, rather than the shared Actions
-card ID, so distinct clicks remain distinct while duplicate deliveries retain
-the same identity. Existing stored input IDs suppress repeated successful routes.
+Existing stored input IDs suppress repeated successful routes.
 
 Shared-daemon `clientUserMessageId` / native `clientId` filtering already suppresses
 Bridge's own reflected inputs. No text-based deduplication is added, so another
@@ -118,7 +116,7 @@ start, steer or interrupt a turn. Other questions remain answerable. Web uses an
 explicit `dismiss-question` action, removes that question's controls after the
 Bridge accepts it, and keeps the composer draft. The existing token endpoint
 resolves the action on the server; client text cannot turn a cancellation into
-an answer. Existing Telegram/Slack keyboards may remain visible after consumption,
+an answer. Existing Telegram keyboards may remain visible after consumption,
 but stale callbacks cannot send. The App's own question card follows its local
 lifecycle; Bridge does not synchronize its skipped state.
 
@@ -144,8 +142,8 @@ and the database. No middleware timeout abandons a still-running business action
 Consecutive activity specs without actions share a card for the same session and
 delivery-lease generation at every load level. `activityGroup` carries semantic
 classification from the producer: execution phases use `worklog`, while notices
-use `status`. Missing classification conservatively preserves notice content;
-neither chat transport infers it from titles or message text. The optional
+use `status`. Missing classification conservatively preserves notice content.
+The transport never infers it from titles or message text. The optional
 metadata is additive and does not change storage or configuration.
 Run, Called, Edited, Explored, Viewed and Thinking are execution phases; Hook,
 Plan, Waiting, Review, system notices, quotas, compaction and version reminders
@@ -169,26 +167,16 @@ delays buffered flushes; without pressure the existing next-tick flush applies.
 Both categories use the same hard Telegram budget and known-card edit retry path;
 status content waits for admission rather than disappearing through Worklog
 compression. No new wait window, model summarization or persistent queue is added.
-Codex version reminders use the same activity presentation: Slack renders context
-text, and both chat transports merge a reminder with consecutive status notices before
-Actions. Release checks, content, process-wide deduplication and delivery timing
-are unchanged; no version-specific aggregation rule is needed.
+Telegram groups Codex version reminders with consecutive status notices before
+Actions. Release checks and process-wide deduplication remain unchanged.
+
 The shared `bridge/messages/activity-coalescer.ts` owns logical entries, counts,
-category/order boundaries, edit retries and volatile restart behavior. Telegram
-supplies physical-chat pressure through its adapter; Slack uses next-tick flushes
-without adopting Telegram's quotas. Slack retains context rendering and existing
-`SlackThreadDelivery` continuation/replacement handling. A recovered physical
-thread and its aliases share the same logical source, so a combined card follows
-its existing message mapping rather than sending logical IDs to Slack. Files,
-plain-text replies and interactive specs also close the preceding activity group.
-Production Slack binds the same Bridge session/lease resolver; native and Bridge
-IDs cannot split a valid group. Captured lease guards and cancellation signals
-remain valid after buffer acceptance; transient producer admission guards need
-not survive it. Known buffered writes recheck those durable guards before SDK
-calls and rate-limit retries. Slack enqueue timing includes aggregation queue wait.
-Both transports stop their buffers before shutdown, dropping pending temporary
-updates instead of replaying them into the next process. No database migration or
-new configuration is required.
+category and order boundaries, edit retries and volatile restart behavior.
+Telegram supplies physical-chat pressure through its adapter. Files, plain-text
+replies and interactive specs close the preceding activity group. Captured lease
+guards and cancellation signals remain valid after buffer acceptance.
+Known buffered writes recheck those guards before SDK calls and rate-limit
+retries. Shutdown drops pending temporary updates.
 
 Both production Telegram construction paths use `createTelegramMessageTransport`
 to bind Bridge's delivery-context resolver. It canonicalizes Bridge Session IDs
@@ -261,7 +249,7 @@ these boundaries.
 
 Compact notifications and manual replies, assistant/MCP conversation output,
 approval/input cards, notices and errors use this path. Run RPCs outside the delivery
-queue: a Compact request can itself need an approval card. Slack and Telegram wrap
+queue: a Compact request can itself need an approval card. Telegram wraps
 only the actual interaction write; post-delivery follow-up runs outside the queue.
 Web Compact results close the phase before returning, but HTTP responses and SSE
 are separate channels and do not guarantee browser arrival order.
@@ -300,11 +288,11 @@ Old turns of one thread deliver summaries one at a time. A summary overtaken whi
 waiting at the transport stays pending for the next idle period; this scheduling
 skip does not mark its destination unavailable.
 
-Slack and Telegram default to summary-only workflow output. Active phases aggregate and
+Telegram defaults to summary-only workflow output. Active phases aggregate and
 persist without a platform message ID. At the phase boundary or turn end, Bridge
 creates one summary in workflow order, before the next chronological message.
 Late results edit that summary rather than creating another block. Web
-keeps its existing live previews. Both chat transports retain a Working panel with status
+keeps its existing live previews. Telegram retains a Working panel with status
 changes coalesced at a minimum thirty-second interval, without clock-only refreshes.
 It omits typing; approvals, questions, conversation replies and Actions remain
 available. Queue-count changes use the same interval and duplicate observations
@@ -336,9 +324,9 @@ retry flag and public-detail counts), `bridge.notification.error`, notification
 queue timing and transport delivery timing. The inbound metadata omits error
 payloads and detail text and is logged before Bridge routing or deduplication.
 
-Slack and Telegram display Run statistics at phase boundaries without script
+Telegram displays Run statistics at phase boundaries without script
 previews. The summary policy can declare hidden phase kinds; these are marked
-`suppressed` without a platform write, but neither current chat policy hides Run.
+`suppressed` without a platform write, but Telegram keeps Run visible.
 Suppressed records are not resent by late results; restart discards temporary
 indexes without deleting existing chat messages. Web retains live Run output.
 
@@ -354,7 +342,7 @@ old cards and drops unsent closed phases rather than recovering delivery. New su
 creation uses the chronological queue; old-card edits continue to wait outside it
 for idle/background admission. Shared Telegram write budgets apply to both.
 
-The Slack and Telegram summary policies contain no live-progress preview interval. Working
+The Telegram summary policy contains no live-progress preview interval. Working
 has an independent interval shared by summary and live display policies; progress
 preview intervals belong only to the live TypeScript variant. Web keeps its
 existing display behavior. First summary creation does not wait for the separate
@@ -406,8 +394,8 @@ requests cannot clear a newer request's state. Physical transport queues and
 server-directed rate backoff still apply; in-flight requests are not preempted.
 Unknown send outcomes are not automatically replayed.
 
-`bridge.go_shortcut.scheduled` records the scheduling point. Both adapters use the
-shared timing collector: `slack.delivery.timing` and `telegram.delivery.timing`.
+`bridge.go_shortcut.scheduled` records the scheduling point. Telegram logs delivery timing
+through the shared collector under `telegram.delivery.timing`.
 Telegram records the logical entry, physical chat and topic, message kind, physical
 queue wait, operation/total wall time, individual SDK-call time and retry wait.
 These transport measurements start at the transport entry, excluding earlier
@@ -638,7 +626,7 @@ MCP startup/auth observations update the scoped tracker and logs as metadata,
 without sending an immediate message or creating workflow boundaries. At the next
 eligible Actions, the order is MCP status, an available Codex release reminder,
 then Actions. The separate `MCP status` activity message precedes those controls.
-It uses Slack context, Telegram footer and the existing Web activity styling,
+It uses the Telegram footer or Web activity styling,
 keeps the session directory, and has no buttons. Actions itself has no MCP body.
 
 Each session announces its full unavailable-server list once and announces a new

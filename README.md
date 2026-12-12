@@ -2,8 +2,8 @@
 
 [Simplified Chinese](README.zh-CN.md)
 
-Codex Bridge lets you continue the same local Codex sessions from a browser,
-Telegram, or Slack. It runs beside Codex CLI, connects through the official
+Codex Bridge lets you continue the same local Codex sessions from Telegram
+or a browser. It runs beside Codex CLI, connects through the official
 Codex App Server protocol, and coordinates which client currently controls each
 session.
 
@@ -16,12 +16,12 @@ commits before its first public release.
 
 ## What it does
 
-- Continues existing Codex sessions from a LAN browser, Telegram, or Slack.
+- Continues existing Codex sessions from Telegram or a LAN browser.
 - Switches projects and sessions without interrupting work already running.
 - Shows replies, workflow activity, approvals, questions, MCP input requests,
   and supported attachments.
-- Sends local files requested from Codex back to the current Telegram chat/Topic
-  or Slack thread. See [file delivery](docs/file-delivery.md).
+- Sends local files requested from Codex back to the current Telegram chat
+  or topic. See [file delivery](docs/file-delivery.md).
 - Coordinates session ownership so clients do not silently drive the same
   session at once.
 - Stores Bridge routing state and message metadata in a local SQLite database.
@@ -30,12 +30,11 @@ commits before its first public release.
 
 | Client | Main use | Current support |
 | --- | --- | --- |
-| Web | Primary workbench | Projects, sessions, messages, image uploads, approvals, and connection takeover. |
-| Telegram | Mobile and parallel sessions | Multiple sessions in one group through separate topics, plus private chats, images, optional audio transcription, summaries, and approvals. |
-| Slack | Team chat | Thread-aware routing, approvals, images, and optional voice transcription. |
+| Telegram | Chat and parallel sessions | Private chats, group topics, images, optional audio transcription, summaries and approvals. |
+| Web | Browser workbench | Projects, sessions, messages, image uploads, approvals and connection takeover. |
 
-Web can run by itself. Telegram and Slack are optional adapters. All enabled
-clients share one Bridge process and one Codex runtime.
+Follow the [Telegram setup guide](docs/telegram-setup.md) to connect a bot.
+Telegram and Web can run independently or share one Bridge process and Codex runtime.
 
 A Telegram group with Topics enabled can chat with multiple sessions at the same
 time: each topic selects and controls its own session. Ownership is enforced per
@@ -83,7 +82,7 @@ a session can read its conversation or act on it.
   Windows uses an independent App Server through stdio.
 - Git.
 - The Node and Yarn versions pinned in `package.json`; Volta is recommended.
-- At least one enabled client: Web, Telegram, or Slack.
+- Enable Telegram, Web or both.
 
 ## Set up with Codex
 
@@ -94,9 +93,9 @@ Codex in its directory, and paste:
 <summary>Copy the setup prompt</summary>
 
 ```text
-Help me configure and run Codex Bridge so I can chat with Codex in a browser.
-Read README.md, package.json, .env.example, and docs/operations.md first; use
-the repository's Windows helpers when applicable.
+Help me configure and run Codex Bridge so I can chat with Codex on Telegram.
+Read README.md, docs/telegram-setup.md, docs/operations.md, package.json and
+.env.example first. Use the Windows helpers when applicable.
 
 Check my OS, the pinned Node/Yarn versions, and Codex CLI compatibility and
 authentication. On macOS/Linux, use the default shared-daemon connection and
@@ -106,24 +105,23 @@ Reuse my existing Codex configuration; if login or a credential
 is needed, guide me through it without asking me to paste secrets into chat.
 Install missing project dependencies and build both the backend and Web UI.
 
-Configure Web only, with Telegram and Slack disabled. Use .env for a direct
-start or .env.bridge for the repository's process helpers. Default to
-127.0.0.1:8787; ask before enabling LAN access. Never expose this unauthenticated
-service to the public internet. Preserve existing configuration and data; ask
-before changing a running installation, installing system tools, or modifying
-firewall, certificate trust, or autostart settings.
+Guide me through BotFather and entering TELEGRAM_BOT_TOKEN locally. Help me
+restrict TELEGRAM_ALLOWED_CHAT_IDS to my chat before starting. Explain that an
+empty list allows every chat. Never print the token. Use .env for direct starts
+or .env.bridge for the repository's process helpers. If Web is enabled, keep
+it on loopback unless I approve LAN access. Never expose it to the public internet.
+Preserve existing configuration and data. Ask before changing a running installation,
+installing system tools or changing firewall, certificate trust or autostart settings.
 
-Start Bridge without launching a duplicate instance, keep it running after
-setup, and check /api/web/health and that the Web page loads. Report any blocker
-instead of claiming success from the health endpoint alone. Give me the exact
-URL and stop/restart instructions, and open the page if possible. Explain how
-to connect this browser window, add a project directory, and create or select
-a session and explicitly take control so I can send my first message.
+Start a single Bridge instance and check for app.telegram.ready. Guide me through
+/help and /sessions, then have me confirm a reply in the same chat or topic.
+Distinguish service startup from a verified conversation. Report any blockers
+and tell me how to stop and restart Bridge.
 ```
 
 </details>
 
-## Quick start: Web only
+## Quick start
 
 1. Install Codex CLI using the [official instructions](https://developers.openai.com/codex/cli/),
    run `codex`, and complete authentication. On macOS/Linux, ensure the shared
@@ -151,12 +149,16 @@ a session and explicitly take control so I can send my first message.
    corepack yarn build
    ```
 
-4. Copy the example configuration. It enables only the Web workbench on
-   `127.0.0.1:8787`:
+4. For a fresh installation, copy the example configuration.
 
    ```bash
    cp .env.example .env
    ```
+
+   Follow [Telegram setup](docs/telegram-setup.md) to create a bot, set
+   `TELEGRAM_BOT_TOKEN` and restrict `TELEGRAM_ALLOWED_CHAT_IDS`. A blank
+   allowlist accepts every chat. Set `WEB_ENABLED=false` for Telegram alone.
+   For Web alone, leave the example unchanged.
 
 5. Start Bridge:
 
@@ -164,13 +166,17 @@ a session and explicitly take control so I can send my first message.
    corepack yarn start
    ```
 
-6. Open <http://127.0.0.1:8787/>.
+6. If you enabled Telegram, send `/help`, then `/sessions`. Select or create a
+   session and confirm that your first reply arrives in the same chat or topic.
+   For Web, follow the steps below.
+
+## Use the Web workbench
+
+If Web is enabled, open <http://127.0.0.1:8787/>.
 
 For LAN access, change `WEB_HOST` to the machine's LAN IP or `0.0.0.0`, then
 open the same port from another trusted device. Current host validation accepts
 IP addresses and `localhost`, not custom DNS hostnames.
-
-## Use the Web workbench
 
 1. Connect this browser window to the Bridge service.
 2. Add an existing project directory from the Bridge machine.
@@ -185,21 +191,20 @@ also lets you release ownership back to external Codex when Bridge permits it.
 ## Conversation behavior
 
 - Switching sessions does not interrupt accepted work. A session has one
-  controlling entry at a time across Web, Slack threads and Telegram topics.
+  controlling entry at a time across Telegram chats, topics and Web.
 - Acquiring a session restores up to five recent user/assistant messages.
   Temporary progress statistics are not a complete conversation archive.
-- Go / Next buttons in Slack and Telegram leave a standalone User message in the
+- Go / Next buttons in Telegram leave a standalone User message in the
   conversation. Typed messages and reflected Codex inputs are not echoed twice.
 - Shared-mode reconnects restore running sessions and eligible idle sessions used
   within the last 24 hours. Selection and saved messages count as usage. Older idle
   sessions wait for explicit activation; existing subscriptions do not expire on a timer.
-- Web retains live workflow activity. Slack and Telegram show phase-end
-  summaries, with Run limited to execution statistics, and coalesces Working
-  status changes at a minimum 30-second interval; the clock does not refresh
-  continuously.
+- Web shows live workflow activity. Telegram shows phase summaries and limits
+  Run to execution statistics. Working combines routine changes at least 30
+  seconds apart and skips clock-only refreshes.
 - Quota reminders are tracked separately by reset time. Ordinary updates are
   combined before Actions; exhausted limits are reported immediately.
-- Consecutive subdued Slack and Telegram workflow records share a Worklog card with counts
+- Consecutive subdued Telegram workflow records share a Worklog card with counts
   for earlier phases and details for the latest phase. Hook, quota and other
   notices retain their contents in separate Status cards. The first entry is sent
   immediately; Telegram delivery pressure delays later updates. Replies and interactive
@@ -211,32 +216,16 @@ also lets you release ownership back to external Codex when Bridge permits it.
   separate subdued message before Actions, once per changed session state.
   Codex release reminders also appear before eligible Actions.
 
-## Enable Telegram or Slack
+## Enable Telegram
 
-Use `.env` for direct starts, or `.env.bridge` with the PM2 and Windows service
-helpers.
+Use `.env` for direct starts or `.env.bridge` for PM2 and the Windows helpers.
+Follow [Telegram bot setup](docs/telegram-setup.md) for BotFather, chat IDs,
+group topics, supported attachments and size limits.
 
-Detailed setup:
-
-- [Telegram bot setup](docs/telegram-setup.md)
-- [Slack app setup](docs/slack-setup.md)
-
-Telegram:
-
-- Set `TELEGRAM_BOT_TOKEN`.
-- Optionally restrict access with `TELEGRAM_ALLOWED_CHAT_IDS`.
-
-Slack:
-
-- Set `SLACK_ENABLED=true`.
-- Set `SLACK_BOT_TOKEN`, `SLACK_APP_TOKEN`, and `SLACK_SIGNING_SECRET`.
-- Optionally restrict channels with `SLACK_ALLOWED_CHANNEL_IDS`.
-
-For optional voice/audio transcription on either Telegram or Slack, set
-`OPENAI_API_KEY` and optionally `AUDIO_TRANSCRIPTION_MODEL` (default:
-`gpt-4o-mini-transcribe`). This uses a separate transcription API, independently
-of Codex CLI authentication. Image input does not require this key. The setup
-guides document supported file types and size limits.
+- Set `TELEGRAM_BOT_TOKEN` and restrict access with `TELEGRAM_ALLOWED_CHAT_IDS`.
+- For voice notes and audio files, set `OPENAI_API_KEY` and optionally
+  `AUDIO_TRANSCRIPTION_MODEL` (default `gpt-4o-mini-transcribe`). Transcription
+  uses a separate API from Codex CLI authentication. Images require no extra key.
 
 Models, providers, reasoning effort, approval policy, sandbox, service tier,
 personality, skills, MCP, and feature flags remain Codex configuration. Set them
@@ -250,6 +239,7 @@ Run these helpers from the repository root with Windows PowerShell 5.1 or newer:
 .\scripts\windows\win-install-codex-cli.ps1
 .\scripts\windows\win-install-bridge-dependencies.ps1
 Copy-Item .env.example .env.bridge
+# Configure Telegram in .env.bridge before starting.
 .\scripts\windows\win-start-bridge.ps1
 ```
 
@@ -274,7 +264,7 @@ corepack yarn pm2:logs
 
 Use `corepack yarn pm2:restart`, `corepack yarn pm2:stop`, or `corepack yarn
 pm2:delete` for lifecycle operations. Do not run two Bridge instances with the
-same Telegram or Slack credentials.
+same Telegram bot token.
 
 ## Update an installation
 

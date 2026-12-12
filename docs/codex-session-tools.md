@@ -13,14 +13,14 @@ provisional rows. Closing or cancelling a search cancels its upstream request.
 The Archived view searches archived conversations. Selecting a result does not
 claim it: use the usual session binding action before interacting.
 
-Telegram and the Slack root conversation also accept `/search <text>`, returning
+Telegram also accepts `/search <text>`, returning
 up to eight matches with normal session handoff controls. Subsequent requests do
 not reuse a pending search from another connection.
 
 ## Default provider
 
-Open **Codex tools** in the Web sidebar, or use `/provider` in Telegram or the
-Slack root conversation. The list comes from Codex; it does not expose provider
+Open **Codex tools** in the Web sidebar, or use `/provider` in Telegram.
+The list comes from Codex. It does not expose provider
 credentials or create another Bridge configuration layer.
 
 Choosing **Save default**, or sending `/provider <id>`, changes Codex's global

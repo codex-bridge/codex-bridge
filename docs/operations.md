@@ -1,6 +1,6 @@
 # Operations and adapter configuration
 
-This document covers production configuration, chat adapters, process lifecycle,
+This document covers production configuration, Telegram, process lifecycle,
 runtime data, and recovery. Start with the repository README for installation.
 
 ## Environment files
@@ -8,11 +8,8 @@ runtime data, and recovery. Start with the repository README for installation.
 Direct `yarn start` loads `.env` by default. The PM2 and Windows service helpers
 use `.env.bridge`.
 
-At least one entry must be enabled:
-
-- `WEB_ENABLED=true`;
-- a non-empty `TELEGRAM_BOT_TOKEN`;
-- or `SLACK_ENABLED=true` with complete Slack credentials.
+Set `TELEGRAM_BOT_TOKEN` to enable Telegram, `WEB_ENABLED=true` to enable
+the Web workbench, or configure both. For Telegram alone, set `WEB_ENABLED=false`.
 
 Codex behavior belongs in `~/.codex/config.toml` or the trusted project's
 `.codex/config.toml`. `CODEX_APP_SERVER_ARGS` controls app-server startup only and
@@ -95,48 +92,17 @@ Available commands:
 - `/bot_connect`
 - `/bot_restart` when running under PM2
 
-## Slack
+### Optional Telegram transcription
 
-For the complete Socket Mode, OAuth scope, event, and verification workflow,
-see [Slack setup](slack-setup.md).
-
-The explicit `/search`, `/provider`, and `/realtime` text commands are available
-in the Bot root conversation. Bound Slack threads continue to forward ordinary
-text to Codex; they do not intercept these keywords.
-
-```dotenv
-SLACK_ENABLED=true
-SLACK_BOT_TOKEN=<xoxb-token>
-SLACK_APP_TOKEN=<xapp-token>
-SLACK_SIGNING_SECRET=<secret>
-SLACK_ALLOWED_CHANNEL_IDS=<optional-comma-separated-ids>
-```
-
-Slack app configuration:
-
-- enable Socket Mode;
-- enable Interactivity & Shortcuts;
-- subscribe to the message and mention events required by the deployment;
-- add `chat:write`, `app_mentions:read`, `commands`, `channels:history`,
-  `groups:history`, `im:history`, `mpim:history`, and `files:read` bot scopes;
-- reinstall the app after changing OAuth scopes;
-- keep Delayed Events disabled.
-
-Images are forwarded as local-image input. Voice input is transcribed before it
-is sent to Codex and requires:
+Images use local input. To transcribe voice notes and audio files before sending
+the transcript to Codex, configure the separate OpenAI transcription API.
 
 ```dotenv
 OPENAI_API_KEY=<key>
 AUDIO_TRANSCRIPTION_MODEL=gpt-4o-mini-transcribe
-# SLACK_ATTACHMENT_DIR=./workspaces/slack-attachments
 ```
 
-The same transcription configuration serves Telegram and Slack.
-`SLACK_AUDIO_TRANSCRIPTION_MODEL` remains a fallback for existing installations.
-Transcription is separate from Codex CLI authentication.
-
-Socket Mode reconnect is automatic. Change the client/server ping timeouts only
-when logs show a sustained network problem.
+See [voice and audio input](telegram-setup.md#voice-and-audio-input) for limits.
 
 ## Codex release reminders
 
@@ -192,7 +158,7 @@ corepack yarn pm2:delete
 corepack yarn pm2:save
 ```
 
-Do not run two instances with the same Telegram or Slack credentials.
+Do not run two instances with the same Telegram bot token.
 
 ## Windows lifecycle
 
@@ -223,7 +189,7 @@ features, it contains:
 - the Bridge SQLite database;
 - PM2 and structured logs;
 - Web attachments;
-- Slack attachments;
+- Telegram attachments;
 - local process state used by Windows helpers.
 
 Preserve the database and needed attachments before moving an installation.

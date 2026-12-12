@@ -76,7 +76,7 @@ never silently acquires a new one.
 
 Message events carry a complete structured `MessageSpec`, logical message and
 session IDs, the native thread ID, and the lease version. They do not contain
-Slack/Telegram-rendered HTML or chat callback payloads.
+Telegram-rendered HTML or chat callback payloads.
 
 Events are ephemeral and are not replayed. Every write rechecks the current
 window grant and session owner.
@@ -139,7 +139,7 @@ cancels another source's pending handoff, ownership, or running work.
 for external Codex use. The action is available only when Bridge confirms the
 session is idle with no accepted queue, open decision/input, or pending handoff.
 
-Handoff policy is shared with Telegram and Slack:
+Handoff policy is shared with Telegram:
 
 - free, idle sessions transfer immediately;
 - running work, pending upstream dispatches, approvals/input, and accepted queues

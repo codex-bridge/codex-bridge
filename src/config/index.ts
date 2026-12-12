@@ -185,7 +185,7 @@ export function loadConfig(): AppConfig {
   const slackSigningSecret = process.env.SLACK_SIGNING_SECRET?.trim() || null;
   const bridgeCallbackSecret = process.env.BRIDGE_CALLBACK_SECRET?.trim() || null;
   if (!telegramBotToken && !slackEnabled && !web) {
-    throw new Error("At least one chat adapter or Web entry must be configured: TELEGRAM_BOT_TOKEN, SLACK_ENABLED=true, or WEB_ENABLED=true.");
+    throw new Error("Set TELEGRAM_BOT_TOKEN to start the Telegram bot or WEB_ENABLED=true to use the Web workbench.");
   }
   if (slackEnabled && (!slackBotToken || !slackAppToken || !slackSigningSecret)) {
     throw new Error("SLACK_BOT_TOKEN, SLACK_APP_TOKEN, and SLACK_SIGNING_SECRET are required when SLACK_ENABLED=true.");

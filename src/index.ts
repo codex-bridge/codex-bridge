@@ -22,9 +22,11 @@ async function main(): Promise<void> {
   logger.info("app.start", {
     transport: config.codexTransport,
     allowedChatCount: config.telegramAllowedChatIds?.size ?? 0,
-    slackEnabled: config.slackEnabled,
+    ...(config.slackEnabled && {
+      slackEnabled: true,
+      slackAllowedChannelCount: config.slackAllowedChannelIds?.size ?? 0
+    }),
     webEnabled: Boolean(config.web),
-    slackAllowedChannelCount: config.slackAllowedChannelIds?.size ?? 0,
     logFile: logger.getLogFile(),
     codexAppServerCommand: config.codexAppServerCommand,
     codexAppServerArgs: config.codexAppServerArgs

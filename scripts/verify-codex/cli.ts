@@ -49,7 +49,7 @@ export function verificationUsage(): string {
     "Options:",
     "  --cwd <path>        Target project directory (default: current directory).",
     "  --thread-id <id>    Thread id for the thread scenario.",
-    "  --source <id>       Slack or Telegram source id; required by session-refresh.",
+    "  --source <id>       Source ID for session-refresh (for example, a Telegram chat ID).",
     "  --apply             Run session-refresh against a temporary database copy.",
     "  --apply-production  Run session-refresh against the current Bridge database.",
     "  --repeat <n>        Repeat session-refresh validation (1-5; default: 1).",

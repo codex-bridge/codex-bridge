@@ -74,7 +74,7 @@ this refresh does not claim to have repeated every real CLI approval scenario.
 | Native questions | Real CLI, Bridge client/service, live Web transport and decision endpoint with a local deterministic model | Original question IDs and typed answers, explicit submission, interrupt expiry and no fabricated default consent; no remote provider is certified. |
 | Asynchronous question choices | Real CLI and Bridge, ordinary text reply after turn completion, multi-question token tests and browser fixture | Choices are ordinary replies, not native RPC answers. Old history/cache does not recreate controls. |
 | Command approval and Run | Real local CLI and Bridge with an explicitly accepted, harmless fixture command | This is ordinary command approval, not certification of every managed human-only policy or OS permission dialog. |
-| Warnings and MCP failures | Scoped parser and status snapshots before Actions, real Bridge listener wiring with controlled events, root routing/authorization tests and browser fixture | Real remote MCP outages and Slack/Telegram API delivery were not triggered. |
+| Warnings and MCP failures | Scoped parser and status snapshots before Actions, real Bridge listener wiring with controlled events, root routing/authorization tests and browser fixture | Real remote MCP outages and Telegram API delivery were not triggered. |
 | Plan, Hook, wait, image view, dynamic tools and Review | Actual progress service, SQLite storage, three renderers and browser fixture with controlled events | Not every real activity producer was exercised. Direct-child activity retains the bounded subagent-summary policy. |
 | History and session restore | Real CLI and Bridge reading structured history before and after unsubscribe/resume | Uses temporary sessions. This does not establish that all external-writer contention has been fixed upstream. |
 
@@ -183,5 +183,5 @@ concurrent threads answered in reverse order. Wrong-session and duplicate input
 are rejected, and waiting does not auto-approve. The test skips unless explicitly
 configured; a skipped ordinary suite is not native acceptance evidence. This does
 not certify real Google authorization/document permissions, every schema/client,
-real Telegram/Slack UI delivery or the running shared daemon. No production
+real Telegram UI delivery or the running shared daemon. No production
 service restart or Google integration is part of this development change.

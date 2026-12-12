@@ -15,8 +15,7 @@ function usage(): string {
     "  yarn db:migrate --database <path> [--dry-run] [--backup <path>]",
     "  yarn db:check --database <path>",
     "  yarn db:backup --database <path> --output <path>",
-    "  yarn db:reset-state --database <path> [--dry-run]",
-    "  yarn db:dedupe-slack-sessions --database <path> [--dry-run|--apply]"
+    "  yarn db:reset-state --database <path> [--dry-run]"
   ].join("\n");
 }
 

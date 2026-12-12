@@ -26,7 +26,7 @@ Web UI does not provide an internet-facing account or authentication layer.
 Bind it to loopback or a trusted LAN address, and use a VPN for remote access.
 Do not expose the service directly to the public internet.
 
-Telegram and Slack credentials, Codex authentication, provider credentials,
+Bot credentials, Codex authentication, provider credentials,
 runtime databases, attachments, and environment files must remain outside
 version control. A Bridge process should run as the same operating-system user
 that owns the Codex configuration it is allowed to access.

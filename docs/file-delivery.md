@@ -1,6 +1,6 @@
 # Files from Codex
 
-In a bound Telegram chat/Topic or Slack thread, ask Codex to send a local file,
+In a bound Telegram chat or topic, ask Codex to send a local file,
 for example: "Create the report and send me the PDF here."
 
 Bridge supplies a short discovery command for that conversation. Only when a
@@ -18,9 +18,6 @@ output and native image-preview selection are not included.
   on the same host. An absolute path inside a remote/container environment is
   not automatically a file on the Bridge host.
 - Telegram needs no new bot scope. Group and Topic permissions still apply.
-- Slack needs `files:write` in addition to the documented input scopes. Reinstall
-  the Slack app after adding it. `files:read` is used to confirm the shared file's
-  destination.
 - Codex must be permitted to call a loopback HTTP endpoint. Network-disabled
   sandboxes block this; use Codex's normal approval process when applicable.
   Bridge does not change global permissions or network settings.
@@ -54,13 +51,6 @@ Telegram uploads participate in the same physical-group budget, chronological
 API queue, and rolling delivery diagnostics as other Telegram writes. File
 uploads have a longer network deadline than small message writes.
 
-Slack uploads bytes privately, then rechecks authorization before sharing the
-file. It resolves the existing thread-continuation mapping and attempts recovery
-only after a definite `thread_not_found` rejection. It never silently drops the
-thread destination to send at channel root. Share metadata must confirm the
-expected channel/thread before Bridge reports `sent`; delayed or unavailable
-metadata produces `unknown`, even if the file is already visible in Slack.
-
 Use a unique request ID for each intentional send. Repeating the same request ID
 and arguments in the same live context returns the existing result, including
 concurrent calls, failures and unknown outcomes. Changing the arguments for an
@@ -68,7 +58,7 @@ existing ID returns a conflict. Deduplication is in memory; it does not survive
 restart, and old contexts cannot authorize new requests after restart.
 
 Possible outcomes are `sent`, `failed`, and `unknown`. Network timeouts or
-unconfirmed share destinations are not proof of failure. Check the chat before
+unconfirmed deliveries are not proof of failure. Check the chat before
 requesting another send; do not bypass deduplication with a new request ID.
 Sending a file never changes session ownership or falls back to another chat.
 
@@ -88,7 +78,7 @@ It requires the same bearer, caller-session check, and active turn as sending.
 The detailed instructions enter the model's tool output only when requested
 and still occupy context once read. The saving is in the default injection.
 It does not read an outgoing file, upload, allocate a new context, consume a
-request ID, or use Telegram/Slack write quota. Missing or expired authorization
+request ID, or use Telegram write quota. Missing or expired authorization
 is rejected rather than guessing another conversation. A failed help request
 reports that no file was sent.
 
@@ -106,7 +96,7 @@ on normal cleanup/shutdown. Files left by an abrupt exit cannot authenticate to
 a restarted Bridge.
 
 Sending calls `POST /api/agent/files` on a separate, automatically allocated
-loopback listener. It starts when Telegram or Slack is enabled, even with Web
+loopback listener. It starts when Telegram is enabled, even with Web
 disabled. It uses bearer authentication and does not acquire a Web window lease.
 The endpoint accepts only these JSON fields:
 

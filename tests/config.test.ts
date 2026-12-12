@@ -157,11 +157,13 @@ test("ignores removed Bridge behavior variables", () => {
   }
 });
 
-test("requires at least one chat adapter", () => {
-  assert.throws(
-    () => withEnv({}, () => loadConfig()),
-    /At least one chat adapter/
-  );
+test("empty configuration directs new users to Telegram or Web only", () => {
+  assert.throws(() => withEnv({}, () => loadConfig()), (error: Error) => {
+    assert.match(error.message, /TELEGRAM_BOT_TOKEN/);
+    assert.match(error.message, /WEB_ENABLED=true/);
+    assert.doesNotMatch(error.message, /slack/i);
+    return true;
+  });
 });
 
 test("keeps Telegram-only configuration valid", () => {
@@ -211,7 +213,7 @@ test("rejects invalid Web enablement and listening configuration", () => {
 test("disabled Web configuration neither opens an entry nor affects chat-only startup", () => {
   const config = withEnv({ TELEGRAM_BOT_TOKEN: "test", WEB_ENABLED: "false", WEB_PORT: "bad" }, () => loadConfig());
   assert.equal(config.web, undefined);
-  assert.throws(() => withEnv({ WEB_ENABLED: "false" }, () => loadConfig()), /At least one chat adapter/);
+  assert.throws(() => withEnv({ WEB_ENABLED: "false" }, () => loadConfig()), /TELEGRAM_BOT_TOKEN/);
 });
 
 test("rejects Codex configuration overrides in app-server arguments", () => {
