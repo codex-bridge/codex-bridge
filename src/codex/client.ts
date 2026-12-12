@@ -821,26 +821,23 @@ export class CodexAppServerClient {
   async readCodexConfigSnapshot(cwd: string): Promise<CodexConfigSnapshot> {
     await this.connect();
     logger.info("codex.config.snapshot", { cwd });
-    const result = await this.requestKnownMethod(
-      "config/read",
-      { cwd, includeLayers: true },
-      { timeoutMs: 3_000 }
-    );
-    const snapshot = extractCodexConfigSnapshot(result, cwd);
-    if (!this.isSharedDaemon() && this.providerReconnect.observe(cwd, snapshot.modelProvider)) {
-      if (this.threadRuntimeState.isIdle()) {
-        await this.providerReconnect.reconnectWhenIdle();
-        const refreshed = await this.requestKnownMethod(
-          "config/read",
-          { cwd, includeLayers: true },
-          { timeoutMs: 3_000 }
-        );
-        const refreshedSnapshot = extractCodexConfigSnapshot(refreshed, cwd);
-        this.providerReconnect.observe(cwd, refreshedSnapshot.modelProvider);
-        return refreshedSnapshot;
-      }
+    const readConfig = async () => {
+      const result = await this.requestKnownMethod(
+        "config/read", { cwd, includeLayers: true }, { timeoutMs: 3_000 }
+      );
+      return extractCodexConfigSnapshot(result, cwd);
+    };
+    let snapshot = await readConfig();
+    const providerChanged = !this.isSharedDaemon() && this.providerReconnect.observe(cwd, snapshot.modelProvider);
+    if (providerChanged && this.threadRuntimeState.isIdle()) {
+      await this.providerReconnect.reconnectWhenIdle();
+      snapshot = await readConfig();
+      this.providerReconnect.observe(cwd, snapshot.modelProvider);
     }
-    return snapshot;
+    // Resolve the current provider's default only after any reconnect, once per snapshot.
+    const model = snapshot.model ?? (await this.readModelCatalog())?.defaultModel;
+    if (!model) throw new Error("Codex did not report a configured model or a unique visible default in model/list.");
+    return { ...snapshot, model };
   }
 
   async readAccountStatus(): Promise<AppServerAccountStatus | null> {

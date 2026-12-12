@@ -2,11 +2,13 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { CodexAppServerClient } from "../src/codex/client.js";
 
-function catalogClient(pages: unknown[]) {
+function catalogClient(pages: unknown[], config?: { model?: string | null }) {
   const requests: unknown[] = [];
   const client = Object.assign(Object.create(CodexAppServerClient.prototype) as CodexAppServerClient, {
     connect: async () => {},
+    isSharedDaemon: () => true,
     requestKnownMethod: async (method: string, params: unknown) => {
+      if (method === "config/read" && config) return { config };
       assert.equal(method, "model/list");
       requests.push(params);
       assert.ok(requests.length <= pages.length, "unexpected extra request");
@@ -15,6 +17,35 @@ function catalogClient(pages: unknown[]) {
   });
   return { client, requests };
 }
+
+test("snapshots prefer configured models and re-read Codex defaults across pages on later turns", async () => {
+  const config: { model: string | null } = { model: "explicit" };
+  const { client, requests } = catalogClient([
+    { data: [{ model: "first" }], nextCursor: "more" },
+    { data: [{ model: "default", displayName: "Default label", isDefault: true }] },
+    { data: [{ id: "changed", isDefault: true }] }
+  ], config);
+  const read = () => client.readCodexConfigSnapshot("/project");
+  assert.equal((await read()).model, "explicit");
+  assert.equal(requests.length, 0);
+  config.model = null;
+  assert.equal((await read()).model, "default");
+  assert.equal((await read()).model, "changed");
+  assert.equal(requests.length, 3);
+});
+
+test("snapshots never guess a model from incomplete, hidden or conflicting defaults", async () => {
+  for (const pages of [
+    [{ data: [{ model: "first" }] }],
+    [{ data: [{ model: "hidden", hidden: true, isDefault: true }] }],
+    [{ data: [{ displayName: "Label", isDefault: true }] }],
+    [{ data: [{ model: "one", isDefault: true }, { model: "two", isDefault: true }] }],
+    [{ data: [{ model: "one", isDefault: true }], nextCursor: "next" }, {}]
+  ]) {
+    const { client } = catalogClient(pages, {});
+    await assert.rejects(client.readCodexConfigSnapshot("/project"), /unique visible default/);
+  }
+});
 
 test("model catalog follows pages and preserves server capabilities and defaults", async () => {
   const { client, requests } = catalogClient([
@@ -53,6 +84,17 @@ test("model catalog rejects repeated cursors instead of hanging or returning a p
     { data: [], nextCursor: "loop" }
   ]);
   assert.equal(await client.readModelCatalog(), null);
+});
+
+test("a repeated model marked default on a later page retains one consistent entry", async () => {
+  const { client } = catalogClient([
+    { data: [{ model: "one" }], nextCursor: "more" },
+    { data: [{ model: "one", isDefault: true }] }
+  ]);
+  const catalog = await client.readModelCatalog();
+  assert.equal(catalog?.defaultModel, "one");
+  assert.deepEqual(catalog?.visibleModels, ["one"]);
+  assert.equal(catalog?.models[0]?.isDefault, true);
 });
 
 test("model catalog rejects malformed later pages", async () => {

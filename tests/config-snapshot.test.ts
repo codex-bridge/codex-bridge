@@ -73,16 +73,19 @@ test("turn params omit unresolved optional values and never forward provider", (
     }
   }, "/project");
 
-  assert.deepEqual(buildTurnConfigParams(snapshot), {
+  assert.ok(snapshot.model);
+  assert.deepEqual(buildTurnConfigParams({ ...snapshot, model: snapshot.model }), {
     model: "gpt-5.6-sol",
     sandboxPolicy: { type: "readOnly" }
   });
 });
 
-test("rejects incomplete config/read responses instead of using a Bridge fallback", () => {
+test("distinguishes an unset model from a malformed config/read response", () => {
+  assert.equal(extractCodexConfigSnapshot({ config: {} }, "/project").model, null);
+  assert.equal(extractCodexConfigSnapshot({ config: { model: null } }, "/project").model, null);
   assert.throws(
-    () => extractCodexConfigSnapshot({ config: {} }, "/project"),
-    /did not resolve a model/
+    () => extractCodexConfigSnapshot({ config: { model: 42 } }, "/project"),
+    /invalid model/
   );
   assert.throws(
     () => extractCodexConfigSnapshot({}, "/project"),

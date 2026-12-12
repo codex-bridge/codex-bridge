@@ -44,18 +44,18 @@ session, not across the entire group.
 ## Compatibility
 
 Codex App Server schemas are version-specific. The Bridge baseline verified on
-2026-12-03 UTC is:
+2026-12-12 UTC is:
 
-**Latest verified Codex CLI baseline: `0.173.0`.**
+**Latest verified Codex CLI baseline: `0.177.3`.**
 
 | Component | Supported range | Verified version |
 | --- | --- | --- |
-| Codex CLI | `>=0.173.0 <0.174.0` (recommended) | `0.173.0` |
+| Codex CLI | `>=0.177.3 <0.178.0` (recommended) | `0.177.3` |
 | Node.js | `>=22.23.5 <23` | `22.23.5` |
 | Yarn | `4.8.x` | `4.8.1` |
 
 Use the Node and Yarn versions pinned in `package.json`. The recommended Codex
-range follows the verified `0.173` protocol family; only `0.173.0` was tested.
+range follows the verified `0.177` protocol family; only `0.177.3` was tested.
 Older versions and other providers are not covered by a blanket compatibility
 guarantee. See [verification scope and known limits](docs/codex-compatibility.md)
 and [runtime setup](docs/operations.md#pm2-lifecycle).

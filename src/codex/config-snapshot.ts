@@ -66,13 +66,15 @@ function buildSandboxPolicy(config: Record<string, unknown>): CodexSandboxPolicy
   };
 }
 
-export function extractCodexConfigSnapshot(value: unknown, cwd: string): CodexConfigSnapshot {
+type ParsedConfig = Omit<CodexConfigSnapshot, "model"> & { model: string | null };
+
+export function extractCodexConfigSnapshot(value: unknown, cwd: string): ParsedConfig {
   const result = asRecord(value);
   const config = asRecord(result?.config);
   if (!config) throw new Error("Codex config/read did not return config.");
 
-  const model = firstString(config.model);
-  if (!model) throw new Error("Codex effective config did not resolve a model.");
+  const model = firstString(config.model) ?? null;
+  if (config.model != null && !model) throw new Error("Codex config/read returned an invalid model.");
 
   const rawOrigins = asRecord(result?.origins);
   const origins = Object.fromEntries(SNAPSHOT_KEYS.map((key) => {

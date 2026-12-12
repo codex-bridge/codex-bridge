@@ -60,8 +60,8 @@ export interface AppServerMethodCapability extends AppServerMethodDefinition {
 }
 
 export const APP_SERVER_PROTOCOL_PROBE = {
-  codexCliVersion: "0.173.0",
-  probedAt: "2026-12-03",
+  codexCliVersion: "0.177.3",
+  probedAt: "2026-12-12",
   source: "Codex-generated TypeScript bindings, runtime method discovery, and targeted local probes"
 } as const;
 
@@ -94,6 +94,8 @@ export const APP_SERVER_METHOD_DEFINITIONS = [
   { method: "thread/goal/set", kind: "request", group: "thread" },
   { method: "thread/goal/get", kind: "request", group: "thread" },
   { method: "thread/goal/clear", kind: "request", group: "thread" },
+  { method: "thread/environment/attach", kind: "request", group: "thread", access: "restricted", notes: "Experimental. Attaches an environment to a thread." },
+  { method: "thread/metadata/list", kind: "request", group: "thread", notes: "Experimental paginated thread metadata." },
   { method: "thread/metadata/update", kind: "request", group: "thread" },
   { method: "thread/attachment/add", kind: "request", group: "thread" },
   { method: "thread/attachment/list", kind: "request", group: "thread" },
@@ -238,6 +240,7 @@ export const APP_SERVER_METHOD_DEFINITIONS = [
   { method: "fs/readFile", kind: "request", group: "filesystem" },
   { method: "fs/writeFile", kind: "request", group: "filesystem" },
   { method: "fs/createDirectory", kind: "request", group: "filesystem" },
+  { method: "fs/createUniqueDirectory", kind: "request", group: "filesystem", access: "restricted", notes: "Experimental. Creates a directory on the host." },
   { method: "fs/getMetadata", kind: "request", group: "filesystem" },
   { method: "fs/readDirectory", kind: "request", group: "filesystem" },
   { method: "fs/remove", kind: "request", group: "filesystem" },
@@ -301,6 +304,8 @@ export const APP_SERVER_METHOD_DEFINITIONS = [
     group: "account",
     },
   { method: "account/read", kind: "request", group: "account" },
+  { method: "account/voiceSettings/read", kind: "request", group: "account", notes: "Experimental voice settings." },
+  { method: "account/voiceSettings/write", kind: "request", group: "account", access: "restricted", notes: "Experimental. Changes account voice settings." },
   { method: "account/securitySetup/read", kind: "request", group: "account", notes: "Reads account security setup notices; not integrated into Bridge UI." },
   { method: "modelProvider/list", kind: "request", group: "models", notes: "Lists configured providers and whether the default may be changed." },
   { method: "modelProvider/config/write", kind: "request", group: "config", access: "restricted", notes: "Writes provider configuration; requires explicit user intent and is not a compatibility probe." },
@@ -368,6 +373,7 @@ export const APP_SERVER_METHOD_DEFINITIONS = [
   { method: "thread/started", kind: "notification", group: "events" },
   { method: "thread/name/updated", kind: "notification", group: "events" },
   { method: "thread/status/changed", kind: "notification", group: "events" },
+  { method: "thread/sample/textDelta", kind: "notification", group: "events", notes: "Provisional text for a sampling request, independent of the conversation transcript." },
   { method: "thread/section/changed", kind: "notification", group: "events", notes: "Codex section membership changed; does not indicate a cwd or Bridge directory change." },
   { method: "thread/readState/changed", kind: "notification", group: "events", notes: "Durable Codex read state, not a per-adapter read receipt." },
   { method: "thread/archived", kind: "notification", group: "events" },

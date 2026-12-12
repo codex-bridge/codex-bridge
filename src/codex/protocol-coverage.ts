@@ -62,6 +62,7 @@ export const APP_SERVER_MESSAGE_COVERAGE: MessageCoverage = {
     { disposition: "partial", reason: "Turn-scoped Hook lifecycle and public status/error entries are shown as activities; null-turn session/connection hooks are not assigned to an invented task. Internal context and feedback stay private.", names: [
       "hook/started", "hook/completed"
     ] },
+    { disposition: "ignored", reason: "Provisional sample text belongs to a sampling request. Bridge does not initiate sampling or render samples in chat.", names: ["thread/sample/textDelta"] },
     { disposition: "ignored", reason: "Full plan items and structured turn plan snapshots provide content; raw plan deltas are not separate messages.", names: ["item/plan/delta"] },
     { disposition: "unsupported", reason: "Activity or waiting-state notification has no shared presentation yet.", names: [
       "model/safetyBuffering/updated",

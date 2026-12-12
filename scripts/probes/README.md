@@ -15,9 +15,9 @@ These scripts verify the local Codex app-server protocol and Bridge compatibilit
 
 ## Protocol evidence baseline
 
-The registry and generated evidence currently target Codex CLI **0.170.0**, including experimental bindings: 187 client requests, 11 server requests, 88 notifications, and 19 ThreadItem kinds. A listed method is not proof that Bridge integrates it or that a real invocation succeeds. Live evidence currently covers only `server/diagnostics`, `configRequirements/read`, and `modelProvider/capabilities/read` response validation.
+The registry and generated evidence target Codex CLI **0.177.3**. The experimental bindings include 197 client requests, 10 server requests, 90 notifications and 19 ThreadItem kinds. A listed method is not proof that Bridge integrates it or that a real invocation succeeds. Live evidence currently covers only `server/diagnostics`, `configRequirements/read`, and `modelProvider/capabilities/read` response validation.
 
-Run `yarn protocol:evidence:refresh --live` with that exact CLI version to regenerate bindings, enumerate requests using an independent app-server, validate those three read-only responses, and refresh production references. This does not send a model turn or certify turn, approval, or session-resume behavior. Old-version live verification is discarded when the baseline changes. Use `yarn check:protocol-evidence` to check version and source-reference consistency.
+Run `CODEX_TRANSPORT=stdio yarn protocol:evidence:refresh --live` with that exact CLI version to regenerate bindings, enumerate requests using an independent app-server, validate those three read-only responses, and refresh production references. This does not send a model turn or certify turn, approval, or session-resume behavior. Old-version live verification is discarded when the baseline changes. Use `yarn check:protocol-evidence` to check version and source-reference consistency.
 
 The 0.170.0 inventory catalogs new account-security, provider-list/configuration and approved-plan APIs without enabling new Bridge workflows. `modelProvider/config/write` changes configuration and `thread/prepareApprovedPlan` changes thread context. In addition, `thread/guardianReview` subscribes the connection and keeps the thread loaded until unsubscribe or disconnect; it is not a side-effect-free status read. `thread/sample` starts model sampling. `thread/section/changed` describes Codex section membership, not a working-directory change.
 
@@ -68,11 +68,12 @@ New activity data is stored in the existing aggregate JSON and phase-kind text c
 ## Shared daemon transport probe
 
 Run `BRIDGE_LOG_INSTANCE=test node --import tsx scripts/probes/probe-shared-daemon.ts`
-with the pinned Node runtime and Codex 0.173.0 available on PATH. This Unix-only
+with the pinned Node runtime and Codex 0.177.3 available on PATH. This Unix-only
 probe starts its own temporary App Server, isolated Codex home and loopback fake
 Responses provider. It does not start/stop the user daemon or call a paid model.
-The result checks two clients sharing a thread, native user-input echo identity,
-network interruption and subscription recovery while the existing turn continues.
+The result checks the native model default on new and resumed threads, two
+clients sharing a thread, input echo suppression and subscription recovery
+while the existing turn continues.
 It retains a temporary directory with the fixture state and App Server log for
 inspection; no production session is loaded. Its timing is local fixture evidence.
 A seed turn is required before another client resumes the new external thread: an

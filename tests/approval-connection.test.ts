@@ -196,7 +196,7 @@ test("auth reconnect announces completion only after the replacement server conn
   assert.deepEqual(sequence, ["reconnect", "bridge/auth/reconnected"]);
 });
 
-test("provider config changes reload Codex env on the next idle snapshot", async () => {
+test("provider config changes reload Codex env before resolving the default model on the next idle snapshot", async () => {
   const directory = await mkdtemp(join(tmpdir(), "codex-provider-reconnect-test-"));
   const previousCodexHome = process.env.CODEX_HOME;
   const script = `
@@ -208,7 +208,13 @@ test("provider config changes reload Codex env on the next idle snapshot", async
       if (request.method === 'config/read') {
         const provider = fs.readFileSync(process.env.CODEX_CONFIG_PROVIDER_FILE, 'utf8').trim();
         console.log(JSON.stringify({id: request.id, result: {
-          config: {model: process.env.CODEX_TEST_PROVIDER, model_provider: provider}
+          config: {model: null, model_provider: provider}
+        }}));
+        return;
+      }
+      if (request.method === 'model/list') {
+        console.log(JSON.stringify({id: request.id, result: {
+          data: [{model: process.env.CODEX_TEST_PROVIDER, isDefault: true}]
         }}));
         return;
       }

@@ -12,6 +12,7 @@ import { tmpdir } from 'node:os';
 
 import { CodexAppServerClient, type AppServerNotification } from "../../src/codex/client.js";
 import { AppServerConnection } from "../../src/codex/app-server-connection.js";
+import { asRecord } from "../../src/codex/protocol-utils.js";
 import type { AppConfig } from "../../src/config/index.js";
 
 if (process.platform === "win32") throw new Error("This probe requires Unix sockets; Windows remains stdio-only.");
@@ -22,11 +23,15 @@ process.env.CODEX_HOME = home;
 const socketPath = join(dir, 'native.sock'), proxyPath = join(dir, 'bridge.sock');
 const started = performance.now();
 let requests = 0;
+let lastModel: unknown;
 const gate: { release?: () => void } = {};
 let hold = false;
 const provider = createServer(async (req, res) => {
   if (req.method !== 'POST' || !req.url?.includes('responses')) { res.writeHead(404); res.end(); return; }
-  for await (const _ of req) {}
+  let body = "";
+  req.setEncoding("utf8");
+  for await (const chunk of req) body += chunk;
+  lastModel = JSON.parse(body).model;
   const n = ++requests, id = 'response-' + n, itemId = 'assistant-' + n;
   res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
   const send = (event: unknown) => res.write(`data: ${JSON.stringify(event)}\n\n`);
@@ -40,7 +45,7 @@ const provider = createServer(async (req, res) => {
 });
 provider.listen(0, '127.0.0.1'); await once(provider, 'listening');
 const port = (provider.address() as { port: number }).port;
-await writeFile(join(home, 'config.toml'), `model = "bridge-fixture-model"\nmodel_provider = "local_fixture"\napproval_policy = "never"\nsandbox_mode = "read-only"\n[model_providers.local_fixture]\nname = "Local fixture"\nbase_url = "http://127.0.0.1:${port}/v1"\nwire_api = "responses"\nrequires_openai_auth = false\n`);
+await writeFile(join(home, 'config.toml'), `model_provider = "local_fixture"\napproval_policy = "never"\nsandbox_mode = "read-only"\n[model_providers.local_fixture]\nname = "Local fixture"\nbase_url = "http://127.0.0.1:${port}/v1"\nwire_api = "responses"\nrequires_openai_auth = false\n`);
 const native = spawn(process.env.CODEX_APP_SERVER_CMD || 'codex', ['app-server', '--listen', 'unix://' + socketPath], { cwd: dir, env: { ...process.env, CODEX_HOME: home }, stdio: ['ignore', 'ignore', 'pipe'] });
 let stderr = ''; native.stderr.on('data', data => { stderr = (stderr + String(data)).slice(-1_048_576); });
 const proxyPeers = new Set<ReturnType<typeof createConnection>>();
@@ -70,6 +75,8 @@ try {
   const threadId = created.thread.id;
   await external.request('turn/start', { threadId, input: [{ type: 'text', text: 'Seed local fixture history' }] });
   await until(() => requests === 1, 'seed request');
+  const nativeDefault = lastModel;
+  assert.ok(nativeDefault, 'Codex chose a default model for the external client');
   await delay(150);
   await bridge.resumeThread(threadId);
   await external.request('turn/start', { threadId, input: [{ type: 'text', text: 'External local fixture input' }] });
@@ -80,6 +87,7 @@ try {
   await bridge.sendTurn(threadId, 'Bridge local fixture input', dir);
   await until(() => events.filter(e => e.method === 'turn/completed').length > before, 'Bridge turn');
   assert.equal(userItems().length, 1, 'Bridge input echo is suppressed by native clientId');
+  assert.equal(lastModel, nativeDefault, 'Bridge and native turns use the same default model');
   hold = true;
   const next = requests + 1;
   await external.request('turn/start', { threadId, input: [{ type: 'text', text: 'Reconnect fixture input' }] });
@@ -89,6 +97,14 @@ try {
   await until(() => events.filter(e => e.method === 'bridge/runtime/reconnected').length > reconnected, 'subscription recovery');
   gate.release!();
   await until(() => events.filter(e => e.method === 'turn/completed').length > before + 1, 'recovered turn completes');
+  hold = false;
+  const fresh = await bridge.startThread(dir);
+  const previousRequests = requests;
+  await bridge.sendTurn(fresh.threadId, 'New thread with no configured model', dir);
+  await until(() => requests > previousRequests && events.some(e =>
+    e.method === 'turn/completed' && asRecord(e.params)?.threadId === fresh.threadId
+  ), 'new thread turn');
+  assert.equal(lastModel, nativeDefault, 'new Bridge thread uses the native default model');
   console.log(JSON.stringify({ ok: true, providerRequests: requests, mirroredExternalInputs: userItems().length, connectionsRecovered: true, elapsedSeconds: (performance.now() - started) / 1000, artifactDirectory: dir }));
 } finally {
   gate.release?.();

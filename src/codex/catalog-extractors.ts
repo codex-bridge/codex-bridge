@@ -91,17 +91,19 @@ export function extractModelCatalog(value: unknown): AppServerModelCatalog | nul
   const data = Array.isArray(result?.data) ? result.data : null;
   if (!data) return null;
 
-  const visibleModels: string[] = [];
-  const models: AppServerModelInfo[] = [];
-  let defaultModel: string | null = null;
+  const byId = new Map<string, AppServerModelInfo>();
   for (const item of data) {
     const model = asRecord(item);
     if (!model || model.hidden === true) continue;
-    const name = firstString(model.model, model.id, model.displayName);
-    if (!name || visibleModels.includes(name)) continue;
-    visibleModels.push(name);
+    const name = firstString(model.model, model.id);
+    if (!name) continue;
+    const existing = byId.get(name);
+    if (existing) {
+      existing.isDefault ||= model.isDefault === true;
+      continue;
+    }
     const upgrade = asRecord(model.upgradeInfo);
-    models.push({
+    byId.set(name, {
       id: name,
       displayName: firstString(model.displayName) ?? null,
       description: firstString(model.description) ?? null,
@@ -130,8 +132,11 @@ export function extractModelCatalog(value: unknown): AppServerModelCatalog | nul
       supportsPersonality: typeof model.supportsPersonality === "boolean" ? model.supportsPersonality : null,
       isDefault: model.isDefault === true
     });
-    if (model.isDefault === true) defaultModel = name;
   }
+  const visibleModels = [...byId.keys()];
+  const models = [...byId.values()];
+  const defaults = models.filter((model) => model.isDefault);
+  const defaultModel = defaults.length === 1 ? defaults[0]!.id : null;
   return { defaultModel, availableCount: visibleModels.length, visibleModels, models };
 }
 

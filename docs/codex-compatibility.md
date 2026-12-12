@@ -1,9 +1,29 @@
 # Codex compatibility and verification scope
 
-The current protocol baseline is Codex CLI **0.173.0**, checked on **2026-12-03 UTC**.
-Use the `0.173` family (`>=0.173.0 <0.174.0`) as the recommended range; only
-`0.173.0` was exercised in this refresh. Retained compatibility code for older versions is not
+The current protocol baseline is Codex CLI **0.177.3**, checked on **2026-12-12 UTC**.
+Use the `0.177` family (`>=0.177.3 <0.178.0`) as the recommended range; only
+`0.177.3` was exercised in this refresh. Retained compatibility code for older versions is not
 evidence that every newer Bridge feature works on those versions.
+
+## 0.177.3 integration scope
+
+The experimental bindings contain 197 client requests, 90 notifications,
+10 server requests and 19 ThreadItem kinds. Runtime discovery matched all 197
+request names. Three read-only capability checks also validated responses.
+
+Since 0.173.0, the inventory adds account voice settings reads and writes,
+`fs/createUniqueDirectory`, `thread/environment/attach` and `thread/metadata/list`.
+These experimental requests remain outside Bridge workflows. The new
+`thread/sample/textDelta` event carries provisional sample text and stays out
+of chat. Paginated history reads still work with the updated turn shape.
+
+Bridge uses the explicit model from `config/read` when present. With no model
+configured, it reads the complete visible `model/list` and requires a unique
+default identifier. Each new turn reads the current configuration again.
+An isolated native App Server with a local Responses fixture confirmed that
+Bridge and a second client used the same default model for new and resumed
+conversations. Subscription recovery also passed during an active turn.
+Checks against the running shared daemon were read-only.
 
 ## 0.173 integration scope
 

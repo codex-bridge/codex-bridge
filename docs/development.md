@@ -420,8 +420,9 @@ delivery result; a skipped write is unconfirmed, not a successful send.
 
 ## Codex verification CLI
 
-`yarn verify:codex` starts an independent, read-only app-server process. It does
-not use bot tokens, modify Bridge state, create threads, or send turns.
+`yarn verify:codex` uses the configured Codex transport. Set
+`CODEX_TRANSPORT=stdio` to start a separate app-server process. These read-only
+checks do not use bot tokens, modify Bridge state, create threads or send turns.
 
 ```bash
 corepack yarn verify:codex --scenario config --cwd /absolute/project/path
@@ -520,7 +521,7 @@ to shared-daemon; Windows defaults to stdio. Core interactions include:
 - server-initiated approval and MCP elicitation requests.
 
 `CODEX_TRANSPORT=shared-daemon` is the default local connection on macOS/Linux,
-validated with an isolated native Codex 0.173.0 dual-client probe. Earlier dedicated
+validated with an isolated native Codex 0.177.3 dual-client probe. Earlier dedicated
 macOS Web/CLI tests used daemon 0.173.0 with CLI 0.172.0; upgrading the CLI to
 0.173.0 also passed read-only shared-connection verification. The transport factory keeps JSON-RPC
 initialization, requests, errors and notifications shared; stdio owns its child,
