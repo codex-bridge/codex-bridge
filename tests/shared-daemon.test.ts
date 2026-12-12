@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
+import { dirname } from "node:path";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { AppServerConnection } from "../src/codex/app-server-connection.js";
@@ -16,6 +18,19 @@ async function until(predicate: () => boolean) {
   for (let i = 0; i < 200; i++) { if (predicate()) return; await delay(20); }
   assert.ok(predicate(), "condition was not reached");
 }
+
+test("shared daemon fixture isolates Codex home and restores the caller's environment", unix, async t => {
+  const previous = process.env.CODEX_HOME;
+  let home = "";
+  await t.test("uses the temporary socket directory", async child => {
+    const server = await daemonFixture(child, () => {});
+    home = dirname(server.path);
+    assert.equal(getCodexHomePath(), home);
+    assert.ok(existsSync(home));
+  });
+  assert.equal(process.env.CODEX_HOME, previous);
+  assert.equal(existsSync(home), false);
+});
 
 test("shared transport multiplexes RPC, initializes once, never reads child environment or stops daemon", unix, async t => {
   let initializes = 0, environmentReads = 0;

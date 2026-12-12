@@ -54,11 +54,16 @@ export async function daemonFixture(t: TestContext, handler: (peer: Peer, messag
       }
     });
   });
-  await new Promise<void>((resolve, reject) => { server.once("error", reject); server.listen(path, resolve); });
+  // The client resolves both home paths with realpathSync, even on runners without Codex.
+  const previousHome = process.env.CODEX_HOME;
   t.after(async () => {
+    if (previousHome === undefined) delete process.env.CODEX_HOME;
+    else process.env.CODEX_HOME = previousHome;
     for (const peer of peers) peer.destroy();
     await new Promise<void>(resolve => server.close(() => resolve()));
     await rmdir(directory);
   });
+  process.env.CODEX_HOME = directory;
+  await new Promise<void>((resolve, reject) => { server.once("error", reject); server.listen(path, resolve); });
   return { path, connections: () => connections };
 }
