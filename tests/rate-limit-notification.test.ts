@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { RateLimitNotifier } from "../src/bridge/notifications/rate-limit-notifier.js";
 import { getRateLimitThreshold } from "../src/bridge/notifications/rate-limit-policy.js";
-import { formatRateLimitWindow, formatRateLimitWindowLabel, isSameRateLimitBucket, pickModelRateLimitBucket } from "../src/bridge/status/formatters.js";
+import { formatRateLimitWindow, formatRateLimitWindowLabel, formatStatusLimits, isSameRateLimitBucket, pickModelRateLimitBucket } from "../src/bridge/status/formatters.js";
 import type { AppServerRateLimitWindow, AppServerRateLimitsStatus } from "../src/codex/client.js";
 import type { SessionRecord } from "../src/shared/types.js";
 import type { MessageSpec } from "../src/bridge/messages/types.js";
@@ -19,6 +19,19 @@ const window = (leftPercent: number, resetsAt: number | null = resetA, windowDur
   ({ label: null, windowDurationMins, leftPercent, usedPercent: null, resetsAt });
 const status = (primary: AppServerRateLimitWindow | null, secondary: AppServerRateLimitWindow | null = null): AppServerRateLimitsStatus =>
   ({ limitId: "codex", limitName: null, planType: null, primary, secondary, byLimitId: {}, resetCreditsAvailable: null });
+
+test("status deduplicates account and model windows without losing distinct limits", () => {
+  const limits = status(window(0));
+  limits.byLimitId.codex = { ...status(window(0), window(60, resetB, 10080)), limitName: "gpt-test" };
+  limits.byLimitId.spark = { ...status(window(90)), limitId: "spark", limitName: "Spark" };
+  limits.resetCreditsAvailable = 0;
+  const basic = formatStatusLimits(limits, "gpt-test", false);
+  assert.deepEqual(basic.map(part => part.label), ["5h", "gpt-test weekly"]);
+  assert.match(basic[0]!.value, /^0% left \(resets /);
+  assert.match(basic[1]!.value, /^60% left \(resets /);
+  assert.deepEqual(formatStatusLimits(limits, "gpt-5.3-codex-spark", true).map(part => part.label),
+    ["5h", "Spark 5h", "Reset credits"]);
+});
 
 function fixture() {
   const sessions = new Map([[session.id, session]]), models = new Map<string, string>();

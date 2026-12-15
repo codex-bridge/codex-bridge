@@ -27,36 +27,30 @@ export function formatRateLimitWindow(window: AppServerRateLimitWindow): string 
   return `${leftPercent} (resets ${hours}:${minutes} on ${day} ${month})`;
 }
 
-export function formatStatusHealthSummary(input: {
-  busy: boolean;
-  tokenUsage: { leftPercent: number | null; usedTokens: number | null; maxTokens: number | null } | null;
-  rateLimitsStatus: AppServerRateLimitBucket | null;
-  rateLimitLabel?: string | null;
-  mcpStartupStatus: string | null;
-  pendingApprovals: number;
-}): string {
-  const parts = [input.busy ? "busy" : "idle"];
-  if (input.pendingApprovals > 0) {
-    parts.push(`${input.pendingApprovals} pending approval${input.pendingApprovals === 1 ? "" : "s"}`);
-  }
-  if (input.tokenUsage?.leftPercent !== null && input.tokenUsage?.leftPercent !== undefined) {
-    parts.push(`context ${Math.max(0, Math.round(input.tokenUsage.leftPercent))}% left`);
-  }
-  for (const slot of ["primary", "secondary"] as const) {
-    const window = input.rateLimitsStatus?.[slot] ?? null;
-    const leftPercent = getRateLimitLeftPercent(window);
-    if (leftPercent === null || !input.rateLimitsStatus) {
-      continue;
+export const statusField = (label: string, value: string) => ({ type: "field" as const, label, value });
+
+export function formatStatusLimits(status: AppServerRateLimitsStatus | null, model: string, full: boolean) {
+  if (!status) return [];
+  const fields: ReturnType<typeof statusField>[] = [];
+  const seen = new Set<string>();
+  const addBucket = (bucket: AppServerRateLimitBucket, prefix = "") => {
+    for (const slot of ["primary", "secondary"] as const) {
+      const window = bucket[slot];
+      const key = `${bucket.limitId}:${slot}`;
+      if (!window || seen.has(key)) continue;
+      seen.add(key);
+      fields.push(statusField(prefix + formatRateLimitWindowLabel(bucket, slot), formatRateLimitWindow(window)));
     }
-    const label = input.rateLimitLabel
-      ? `${input.rateLimitLabel} ${formatRateLimitWindowLabel(input.rateLimitsStatus, slot)}`
-      : formatRateLimitWindowLabel(input.rateLimitsStatus, slot);
-    parts.push(`${label} ${leftPercent}% left`);
+  };
+  addBucket(status);
+  for (const name of full ? [model, "gpt-5.3-codex-spark"] : [model]) {
+    const bucket = pickModelRateLimitBucket(status, name);
+    if (bucket) addBucket(bucket, `${formatRateLimitBucketLabel(bucket, name)} `);
   }
-  if (input.mcpStartupStatus) {
-    parts.push(`MCP ${input.mcpStartupStatus}`);
+  if (full && typeof status.resetCreditsAvailable === "number") {
+    fields.push(statusField("Reset credits", `${status.resetCreditsAvailable} available`));
   }
-  return parts.join(" · ");
+  return fields;
 }
 
 export function formatRuntimeClient(userAgent: string): string {

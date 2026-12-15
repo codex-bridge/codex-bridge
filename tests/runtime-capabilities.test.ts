@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { CodexAppServerClient } from "../src/codex/client.js";
 import { AppServerRpcError } from "../src/codex/app-server-connection.js";
+import { messageBodyPartText } from "../src/bridge/messages/content.js";
 import { formatConfigRequirements, formatProviderCapabilities } from "../src/bridge/status/capability-formatters.js";
 
 function clientWithResponses(responses: Record<string, unknown>) {
@@ -40,10 +41,10 @@ test("read-only capability responses preserve false, null and empty allowlists a
   assert.equal(result.requirements.value?.allowedWebSearchModes, null);
   assert.deepEqual(result.requirements.value?.allowedApprovalPolicies, ["granular (sandbox_approval: false)"]);
   assert.doesNotMatch(JSON.stringify(result), /PRIVATE_SENTINEL|api_key|additionalDeveloperInstructions/);
-  const basic = formatConfigRequirements(result.requirements, false).join("\n");
-  assert.match(basic, /Allowed sandbox modes\*\* none allowed/);
-  assert.match(basic, /web_search: disabled/);
-  assert.doesNotMatch(basic, /future_flag/);
+  const policy = formatConfigRequirements(result.requirements).map(messageBodyPartText).join("\n");
+  assert.match(policy, /Allowed sandbox modes: none allowed/);
+  assert.match(policy, /web_search: disabled/);
+  assert.match(policy, /future_flag: enabled/);
   responses["modelProvider/capabilities/read"].imageGeneration = true;
   assert.equal((await client.readRuntimeCapabilities()).provider.value?.imageGeneration, true);
   assert.equal(calls.length, 6, "reads must not reuse stale provider capabilities");
@@ -59,8 +60,8 @@ test("one unsupported or malformed capability read does not discard successful p
   assert.equal(result.diagnostics.state, "unavailable");
   assert.equal(result.provider.state, "unsupported");
   assert.equal(result.requirements.value?.configured, false);
-  assert.match(formatConfigRequirements(result.requirements, false)[0]!, /none reported/);
-  assert.doesNotMatch(formatProviderCapabilities(result.provider).join("\n"), /not supported/);
+  assert.match(formatConfigRequirements(result.requirements)[0]!.value, /none reported/);
+  assert.doesNotMatch(formatProviderCapabilities(result.provider).map(messageBodyPartText).join("\n"), /not supported/);
 });
 
 test("connection and RPC failures produce unavailable states without guessing provider support", async () => {
@@ -86,6 +87,6 @@ test("omitted or malformed fields remain unknown and are never converted into de
   const result = await client.readRuntimeCapabilities();
   assert.equal(result.provider.value?.imageGeneration, null);
   assert.equal(result.requirements.value?.allowedWebSearchModes, null);
-  assert.match(formatProviderCapabilities(result.provider).join("\n"), /Image generation: unknown · Web search: not supported/);
-  assert.doesNotMatch(formatConfigRequirements(result.requirements, true).join("\n"), /none allowed/);
+  assert.match(formatProviderCapabilities(result.provider).map(messageBodyPartText).join("\n"), /Image generation: unknown\nWeb search: not supported/);
+  assert.doesNotMatch(formatConfigRequirements(result.requirements).map(messageBodyPartText).join("\n"), /none allowed/);
 });

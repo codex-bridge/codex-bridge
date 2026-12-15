@@ -6,6 +6,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import test from "node:test";
 import { BridgeService, SessionActivationError } from "../src/bridge/service.js";
 import { CodexAppServerClient } from "../src/codex/client.js";
+import { renderTelegramMessageSpec } from "../src/telegram/message-renderer.js";
 import { renderLegacyMessage } from "../src/bridge/messages/legacy-adapter.js";
 import type { BridgeMessageOptions, BridgeMessageTransport } from "../src/bridge/transport.js";
 import type { MessageSpec } from "../src/bridge/messages/types.js";
@@ -2388,7 +2389,7 @@ test("session transcript restores pending approval without offering Go Next Help
   }
 });
 
-test("status renders provider and limits as formatted sections", async () => {
+test("status separates session and config fields and renders each Telegram value on its own line", async () => {
   const directory = await mkdtemp(join(tmpdir(), "codex-bridge-status-test-"));
   const databasePath = join(directory, "bridge.sqlite");
   const rolloutPath = join(directory, "rollout.jsonl");
@@ -2410,15 +2411,13 @@ test("status renders provider and limits as formatted sections", async () => {
     store,
     {
       getRuntimeInfo: () => ({ version: "0.test" }),
-      readRuntimeCapabilities: async () => ({
-        diagnostics: { state: "unavailable", value: null },
-        requirements: { state: "unsupported", value: null },
-        provider: { state: "unavailable", value: null }
-      }),
-      readAccountStatus: async () => ({ email: null, plan: null }),
+      readRuntimeCapabilities: async () => assert.fail("basic status should not request diagnostics"),
+      readThreadGoal: async () => null,
+      readAccountStatus: async () => ({ email: "account@example.com", plan: "test" }),
       readCodexConfigSnapshot: async () => ({
         model: "gpt-config",
-        modelProvider: "codex-lb",
+        modelProvider: "codex-lb <test> & mock",
+        origins: { model_provider: { type: "user" } },
         reasoningEffort: "low"
       }),
       readRateLimitsStatus: async () => ({
@@ -2438,9 +2437,9 @@ test("status renders provider and limits as formatted sections", async () => {
       }),
       readThreadStatus: async () => ({
         approvalPolicy: "on-request",
-        contextLeftPercent: null,
-        contextMaxTokens: null,
-        contextUsedTokens: null,
+        contextLeftPercent: 80,
+        contextMaxTokens: 125000,
+        contextUsedTokens: 25000,
         cwd: "/workspace/project",
         model: "gpt-test",
         modelProvider: "openai",
@@ -2463,28 +2462,30 @@ test("status renders provider and limits as formatted sections", async () => {
       latestActivityAt: Date.now()
     });
     await store.setActiveSession("chat-1", session.id);
+    const disconnected = await service.statusActiveSessionMessage("chat-1");
+    assert.deepEqual(disconnected.body[0], { type: "field", label: "State", value: "disconnected" });
+    assert.doesNotMatch(renderLegacyMessage(disconnected), /Limits|Provider|Session ID|Effective config/);
     (service as unknown as { runtimeState: "connected" }).runtimeState = "connected";
 
     const statusMessage = await service.statusActiveSessionMessage("chat-1");
     const status = renderLegacyMessage(statusMessage);
 
-    assert.match(statusMessage.title, /^Codex status · /);
-    assert.equal(statusMessage.body[0]?.type, "markdown");
+    assert.equal(statusMessage.title, "Codex status · /workspace/project");
     assert.deepEqual(statusMessage.actions.map((action) => action.id), ["status-full", "help"]);
     assert.equal(statusMessage.actions[0]?.callback, "status:view:full");
-    assert.match(status, /^Codex status · /);
-    assert.match(status, /\*\*Provider\*\*/);
-    assert.match(status, /\*\*Config\*\* codex-lb/);
-    assert.match(status, /\*\*Thread\*\* openai/);
-    assert.match(status, /\*\*Model\*\* gpt-test/);
-    assert.match(status, /\*\*Model\*\* gpt-config/);
-    assert.match(status, /\*\*Reasoning\*\* low/);
-    assert.match(status, /\*\*Managed policy\*\* unsupported/);
-    assert.match(status, /\*\*Configured provider capabilities\*\* unavailable/);
-    assert.match(status, /\*\*Limits\*\*/);
-    assert.match(status, /\*\*weekly\*\* 87% left/);
-    assert.doesNotMatch(status, /Limits:/);
-    assert.doesNotMatch(status, /Provider:/);
+    assert.deepEqual(statusMessage.body.filter(part => part.type === "heading").map(part => part.text),
+      ["Limits", "Current session", "Effective config"]);
+    assert.match(status, /Current session\nModel: gpt-test\nProvider: openai\nReasoning: medium/);
+    assert.match(status, /Effective config\nModel: gpt-config\nProvider: codex-lb <test> & mock \(user\)\nReasoning: low/);
+    assert.equal(status.match(/80% left/g)?.length, 1);
+    assert.equal(status.match(/87% left/g)?.length, 1);
+    assert.doesNotMatch(status, /Health|Directory|Session ID|account@example|Process|Managed policy|Goal/);
+
+    const { markdown, html } = renderTelegramMessageSpec(statusMessage);
+    assert.match(markdown, /<h3>Limits<\/h3>\n\n<p><b>weekly<\/b> 87% left/);
+    assert.match(markdown, /<p><b>Provider<\/b> codex-lb &lt;test&gt; &amp; mock \(user\)<\/p>/);
+    assert.match(html, /<b>State<\/b> idle\n<b>Context<\/b> 80% left \(25K used \/ 125K\)/);
+    assert.match(html, /<b>Current session<\/b>\n<b>Model<\/b> gpt-test\n<b>Provider<\/b> openai/);
   } finally {
     store.close();
     await rm(directory, { recursive: true, force: true });
@@ -2517,7 +2518,8 @@ test("full status separates MCP server status from model-visible tools", async (
         requirements: { state: "available", value: { configured: true, modelProvider: "managed", allowedApprovalPolicies: ["on-request"], allowedApprovalsReviewers: null, allowedSandboxModes: ["workspace-write"], allowedWebSearchModes: [], featureRequirements: { web_search: false } } },
         provider: { state: "available", value: { imageGeneration: false, webSearch: true } }
       }),
-      readAccountStatus: async () => ({ email: null, plan: null }),
+      readThreadGoal: async () => null,
+      readAccountStatus: async () => ({ email: "account@example.com", plan: null }),
       readAccountUsageStatus: async () => null,
       readLoadedThreadsStatus: async () => ({ total: 1, activeLoaded: true }),
       readMcpServerStatus: async () => ({
@@ -2581,20 +2583,21 @@ test("full status separates MCP server status from model-visible tools", async (
     const status = renderLegacyMessage(statusMessage);
 
     assert.match(statusMessage.title, /^Codex status · /);
-    assert.equal(statusMessage.body[0]?.type, "markdown");
+    assert.ok(statusMessage.body.every(part => part.type === "field" || part.type === "heading"));
     assert.deepEqual(statusMessage.actions.map((action) => action.id), ["status", "help"]);
     assert.equal(statusMessage.actions[0]?.callback, "status:view:basic");
-    assert.match(status, /\*\*Tools\*\*/);
-    assert.match(status, /\*\*MCP servers\*\* 2\/3 running, 1 failed/);
-    assert.match(status, /\*\*MCP startup\*\* 2\/3 ready, 1 failed \(notion\)/);
-    assert.match(status, /\*\*MCP tools\*\* 57 listed \(serena 25, playwright 24, notion 8\)/);
-    assert.match(status, /\*\*Model tool calls\*\* requires probe for 0.test/);
-    assert.match(status, /\*\*Configured provider capabilities\*\* Image generation: not supported · Web search: supported/);
-    assert.match(status, /\*\*Allowed Web search\*\* none allowed/);
-    assert.match(status, /\*\*Required features\*\* web_search: disabled/);
-    assert.match(status, /\*\*Resident memory\*\* 1.0 MiB/);
-    assert.match(status, /\*\*active_threads\*\* 1/);
-    assert.doesNotMatch(status, /\*\*MCP\*\*/);
+    assert.match(status, /Session ID: thread-tools-status/);
+    assert.equal(status.match(/config\/read unavailable/g)?.length, 1);
+    assert.match(status, /Tools\nMCP servers: 2\/3 running, 1 failed/);
+    assert.match(status, /MCP startup: 2\/3 ready, 1 failed \(notion\)/);
+    assert.match(status, /MCP tools: 57 listed \(serena 25, playwright 24, notion 8\)/);
+    assert.match(status, /Model tool calls: requires probe for 0.test/);
+    assert.match(status, /Image generation: not supported\nWeb search: supported/);
+    assert.match(status, /Allowed Web search: none allowed/);
+    assert.match(status, /Required features: web_search: disabled/);
+    assert.match(status, /Account\nEmail: account@example.com/);
+    assert.match(status, /Runtime\nProcess: 123\nResident memory: 1.0 MiB\nactive_threads: 1/);
+    assert.doesNotMatch(status, /\nLimits\n/);
   } finally {
     store.close();
     await rm(directory, { recursive: true, force: true });

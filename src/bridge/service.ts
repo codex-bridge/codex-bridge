@@ -916,7 +916,6 @@ export class BridgeService {
       modelRuntimeEventByThread: state.modelRuntimeEventByThread,
       isRuntimeConnected: () => this.isRuntimeConnected(),
       getSessionDirectory: (session) => this.getSessionDirectory(session),
-      getSessionProviderDetails: (session, options) => this.sessionProviderStateService.getSessionProviderDetails(session, options),
       readEffectiveConfigSnapshot: (directory) => this.sessionProviderStateService.readEffectiveConfigSnapshot(directory),
       readSessionGoal: (session) => this.sessionPresentationService.readSessionGoal(session)
     });
