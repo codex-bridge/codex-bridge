@@ -65,7 +65,7 @@ Sending a file never changes session ownership or falls back to another chat.
 ## Local command and API
 
 The entry point is `scripts/send-file.mjs`, executed with Bridge's Node binary.
-The normal `additionalContext` includes only a short discovery sentence and a
+The `bridge.file-delivery` entry in `additionalContext` includes only a short discovery sentence and a
 shell-quoted command with a private context-file path:
 
 ```text

@@ -87,6 +87,15 @@ and built frontend; never reuse a production database for this fixture.
 
 ## Quick-action user input
 
+For both buttons and typed text, Bridge matches standalone `go` / `g` and
+`next` / `n` after trimming and ignoring case. It adds one conditional
+`bridge.shortcut` hint alongside any file-delivery instruction in
+`additionalContext` for turn start, steer and stale-steer fallback. The user's
+text stays unchanged. Structured replies, attachments and explicit queue
+submissions bypass shortcut matching. Codex may retain application context
+when a later input omits it, so the hint applies only to a matching latest
+input. It grants no permissions and does not enforce model behavior.
+
 Telegram Go / Next buttons request a local user-input echo. After
 preflight and configuration checks, the normal input route displays a standalone
 `User` transcript block in the original conversation before issuing start/steer.

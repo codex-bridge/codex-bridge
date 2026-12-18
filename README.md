@@ -198,6 +198,9 @@ also lets you release ownership back to external Codex when Bridge permits it.
   controlling entry at a time across Telegram chats, topics and Web.
 - Acquiring a session restores up to five recent user/assistant messages.
   Temporary progress statistics are not a complete conversation archive.
+- Send `go` or `g` to continue within the agreed scope. Send `next` or `n` to
+  ask for a progress summary, options and a recommendation before proceeding.
+  Use either shortcut on its own, in any letter case.
 - Go / Next buttons in Telegram leave a standalone User message in the
   conversation. Typed messages and reflected Codex inputs are not echoed twice.
 - Shared-mode reconnects restore running sessions and eligible idle sessions used

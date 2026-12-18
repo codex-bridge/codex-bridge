@@ -12,9 +12,31 @@ import { SessionOwnershipService } from "../sessions/ownership.js";
 import type { SessionProviderMismatch } from "../sessions/provider-state.js";
 import type { IncomingTextInput } from "./preflight.js";
 import type { CodexTurnInputPart } from "../../codex/client.js";
+import type { SendTurnOptions } from "../../codex/turn-api.js";
 import type { CodexConfigSnapshot } from "../../codex/config-snapshot.js";
 import type { FileDeliveryService } from "../files/service.js";
 import type { FileDeliveryContext } from "../files/types.js";
+
+function buildTurnContext(input: IncomingTextInput, file?: FileDeliveryContext): SendTurnOptions["additionalContext"] {
+  // Structured replies and attachments have their own input, independent of the display text.
+  const command = input.inputParts?.length ? "" : input.text.trim().toLowerCase();
+  const context: NonNullable<SendTurnOptions["additionalContext"]> = {};
+  if (file) context["bridge.file-delivery"] = { kind: "application", value: file.instruction };
+
+  // Codex can retain context across turns. Scope each hint to the latest standalone input.
+  if (command === "go" || command === "g") {
+    context["bridge.shortcut"] = {
+      kind: "application",
+      value: 'Only when the latest user input is "go" or "g" alone (case-insensitive), continue the agreed or recommended next step within the confirmed scope.'
+    };
+  } else if (command === "next" || command === "n") {
+    context["bridge.shortcut"] = {
+      kind: "application",
+      value: 'Only when the latest user input is "next" or "n" alone (case-insensitive), briefly summarize progress, list next steps, recommend one with a reason, then wait for confirmation without executing.'
+    };
+  }
+  return Object.keys(context).length ? context : undefined;
+}
 
 function formatConfigSyncError(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error);
@@ -217,7 +239,7 @@ export class IncomingTurnService {
           { ...routedSession, telegramChatId: input.telegramChatId }, options?.assertCurrent
         );
         fileContext = this.deps.fileDelivery?.prepare(routedSession, input.telegramChatId, activeTurnId);
-        const additionalContext = () => fileContext ? { "bridge.file-delivery": { value: fileContext.instruction, kind: "application" as const } } : undefined;
+        const additionalContext = () => buildTurnContext(input, fileContext);
         try {
           if (activeTurnId) {
             turn = await this.deps.codexClient.steerTurn(routedSession.codexThreadId, activeTurnId, input.text,
